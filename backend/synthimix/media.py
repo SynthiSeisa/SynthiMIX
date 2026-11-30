@@ -6,6 +6,7 @@ import math
 import os
 import re
 import subprocess
+import time
 from fastapi import WebSocket
 from pathlib import Path
 from .core import _NO_WINDOW, _state
@@ -13,6 +14,12 @@ from . import beatgrid, core, keys, store
 
 # ── track enrichment ──────────────────────────────────────────────────────────
 def _extract_art_sync(path: str) -> str | None:
+    # Direkt aus den Tags: ffmpeg braucht allein zum Starten fast eine halbe
+    # Sekunde (gemessen 11/2026). Nur riesige Bilder laufen weiter ueber ffmpeg.
+    from . import leftovers
+    hit = leftovers.cover_bytes(path)
+    if hit and 200 < len(hit[0]) < 1_500_000:
+        return f"data:{hit[1]};base64," + base64.b64encode(hit[0]).decode()
     try:
         proc = subprocess.run(
             [core.FFMPEG, "-nostdin", "-i", path, "-an",
@@ -38,17 +45,26 @@ def _main_loudness(stderr: str) -> float | None:
     top = vals[len(vals) // 2:]
     return round(10 * math.log10(sum(10 ** (v / 10) for v in top) / len(top)), 1)
 
+# Mono-Titel laufen auf beiden Boxen: ohne dualmono misst ffmpeg sie 3 dB zu
+# leise, und die Normalisierung spielte sie 3 dB zu laut (gemessen 11/2026).
+_EBUR128 = "ebur128=framelog=info:dualmono=true"
+
 def _measure_loudness_sync(path: str) -> tuple[float, float | None]:
-    """(LUFS ueber den ganzen Titel, Lautheit des Hauptteils oder None)."""
+    """(LUFS ueber den ganzen Titel, Lautheit des Hauptteils oder None).
+    Im selben Durchlauf entsteht die Waveform — spart einen ffmpeg-Start."""
     name = Path(path).name
     print(f"[lufs] starte Analyse: '{name}'", flush=True)
     try:
-        r = subprocess.run(
-            [core.FFMPEG, "-nostdin", "-i", path,
-             "-filter:a", "ebur128=framelog=info", "-f", "null", "-"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, creationflags=_NO_WINDOW)
+        rb = subprocess.run(
+            [core.FFMPEG, "-nostdin", "-i", path, "-filter_complex",
+             f"[0:a:0]asplit=2[l][w];[l]{_EBUR128},anullsink;[w]aformat=channel_layouts=mono[o]",
+             "-map", "[o]", "-acodec", "pcm_s16le", "-ar", "8000", "-f", "s16le", "-"],
+            capture_output=True, timeout=300, creationflags=_NO_WINDOW)
+        r = subprocess.CompletedProcess(rb.args, rb.returncode, "", rb.stderr.decode("utf-8", errors="replace"))
         m = re.findall(r"I:\s+([-\d.]+)\s+LUFS", r.stderr)
         if m:
+            if rb.returncode == 0:
+                _wf_remember(path, _waveform_from_pcm(rb.stdout, 1000), mem=False)
             val = round(float(m[-1]), 1)
             main = _main_loudness(r.stderr)
             print(f"[lufs] OK '{name}' → {val} LUFS (Hauptteil {main})", flush=True)
@@ -124,6 +140,57 @@ async def _loud_main_once():
     await core.push_library()
     print(f"[lufs] Hauptteil gemessen: {done} Titel", flush=True)
 
+_LOUD_REV = 1               # 1 = Mono richtig gemessen (dualmono)
+
+def _channels_sync(path: str) -> int:
+    """Kanalzahl, 0 = unlesbar."""
+    import mutagen
+    try:
+        return int(getattr(mutagen.File(path).info, "channels", 0) or 0)
+    except Exception:
+        return 0
+
+async def _loud_mono_once():
+    """Vor 1.7.10 gemessene Mono-Titel einmal neu messen. Stereo bleibt, wie es ist."""
+    loop = asyncio.get_running_loop()
+    seen = fixed = 0
+    for lt in list(_state["library"]):
+        path = lt.get("path")
+        if not path or int(lt.get("loud_rev") or 0) >= _LOUD_REV or lt.get("lufs", -99) <= -90:
+            continue
+        # Lesen wuerde die Datei herunterladen — warten, bis sie ohnehin lokal ist
+        if core.cloud_only(path):
+            continue
+        ch = await loop.run_in_executor(None, _channels_sync, path)
+        if not ch:
+            # Platte ab: beim naechsten Mal wieder
+            if await loop.run_in_executor(None, os.path.exists, path):
+                lt["loud_rev"] = _LOUD_REV
+            continue
+        if ch == 1:
+            lufs, main = await loop.run_in_executor(None, _measure_loudness_sync, path)
+            if lufs <= -90:
+                continue
+            lt["lufs"] = lufs
+            if main is not None:
+                lt["lufs_main"] = main
+            for q in _state["queue"]:
+                if q.get("path") == path:
+                    q["lufs"] = lufs
+            fixed += 1
+        lt["loud_rev"] = _LOUD_REV
+        seen += 1
+        if seen % 500 == 0:
+            store.schedule_save()
+        await asyncio.sleep(0.5 if _state.get("playing") else 0.01)   # beim Auflegen sanft
+    if seen:
+        store.save_library()
+    if fixed:
+        store.save_queue()
+        await core.push_queue()
+        await core.push_library()
+        print(f"[lufs] {fixed} Mono-Titel neu gemessen", flush=True)
+
 async def _loud_main_loop():
     """Misst im Hintergrund die Lautheit des Hauptteils (einmal je Titel),
     danach alle 10 Minuten fuer neue Titel."""
@@ -131,6 +198,7 @@ async def _loud_main_loop():
     while True:
         try:
             await _loud_main_once()
+            await _loud_mono_once()
         except Exception as e:
             print(f"[lufs] Hauptteil: {e}", flush=True)
         await asyncio.sleep(600)
@@ -891,10 +959,17 @@ from concurrent.futures import ThreadPoolExecutor
 # Eigene Threads: im allgemeinen Pool stand die Waveform sonst hinter den
 # Hintergrund-Analysen (Qualitaet, Tonart, Takt, Phrasen) an
 _WF_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="waveform")
-_WF_DISK_MAX = 6000
+# Vorausberechnen laeuft getrennt davon und mit niedriger Prioritaet
+_WF_BG_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="waveform-bg")
+_BELOW_NORMAL = 0x00004000 if os.name == "nt" else 0
+_WF_DISK_MAX = 20000
+_WF_AHEAD = 10               # so viele kommende Titel der Warteschlange sind immer fertig
 _wf_disk: dict | None = None
 _wf_disk_dirty = False
 _wf_save_task = None
+_wf_running: dict[str, asyncio.Task] = {}    # laufende Berechnungen je Titel
+_wf_wanted: dict[str, str] = {}              # was die Oberflaeche gerade zeigt (Art → Pfad)
+_wf_failed: set[str] = set()                 # in dieser Sitzung nicht lesbar
 
 def _wf_cache_file():
     return core.BASE_DIR / "waveform_cache.json"
@@ -920,60 +995,175 @@ def _save_wf_cache():
     while len(_wf_disk) > _WF_DISK_MAX:
         _wf_disk.pop(next(iter(_wf_disk)))
     try:
-        store._save_json(_wf_cache_file(), _wf_disk)
+        # Vorher zuruecksetzen: was waehrend des Schreibens dazukommt, zaehlt wieder
         _wf_disk_dirty = False
+        store._save_json(_wf_cache_file(), dict(_wf_disk))    # Kopie: andere Threads schreiben mit
     except Exception:
-        pass
+        _wf_disk_dirty = True
 
 async def _save_wf_cache_later():
     global _wf_save_task
     try:
-        await asyncio.sleep(10)
-        _save_wf_cache()
+        await asyncio.sleep(60)
+        await asyncio.get_running_loop().run_in_executor(None, _save_wf_cache)
     finally:
         _wf_save_task = None
 
-async def compute_waveform(path: str, bars: int = 1000) -> list[float]:
-    global _wf_disk_dirty, _wf_save_task
-    if path in _wf_cache:
-        return _wf_cache[path]
-    if not os.path.exists(path):
-        return []
-    key = _wf_key(path) if bars == 1000 else None
-    if key:
-        hit = _wf_disk_dict().get(key)
-        if hit:
-            try:
-                data = [b / 255 for b in base64.b64decode(hit)]
-                _wf_cache[path] = data
-                return data
-            except Exception:
-                pass
-    loop = asyncio.get_running_loop()
-    data = await loop.run_in_executor(_WF_POOL, _waveform_sync, path, bars)
+def _wf_remember(path: str, data: list[float], mem: bool = True):
+    """Waveform merken (auch aus Hintergrund-Threads). mem=False: nur fuer die
+    Platte (kompakt) — 5000 Titel als Zahlenlisten waeren rund 160 MB."""
+    global _wf_disk_dirty
     if not data:
         # Ein leeres Ergebnis (Datei gerade gesperrt, Platte noch nicht wach) nicht
         # merken — sonst blieb die Waveform bis zum Neustart leer
-        return data
-    _wf_cache[path] = data
-    if key and data:
+        return
+    if mem:
+        _wf_cache[path] = data
+    else:
+        _wf_cache.pop(path, None)            # alter Stand einer geaenderten Datei
+    key = _wf_key(path) if len(data) == 1000 else None
+    if key:
         d = _wf_disk_dict()
         d.pop(key, None)
         d[key] = base64.b64encode(bytes(min(255, max(0, round(v * 255))) for v in data)).decode("ascii")
         _wf_disk_dirty = True
-        if _wf_save_task is None:
-            _wf_save_task = core.spawn(_save_wf_cache_later())
+
+def _wf_cached(path: str) -> list[float] | None:
+    if path in _wf_cache:
+        return _wf_cache[path]
+    key = _wf_key(path)
+    hit = _wf_disk_dict().get(key) if key else None
+    if hit:
+        try:
+            _wf_cache[path] = [b / 255 for b in base64.b64decode(hit)]
+            return _wf_cache[path]
+        except Exception:
+            pass
+    return None
+
+def _wf_schedule_save():
+    global _wf_save_task
+    if _wf_disk_dirty and _wf_save_task is None:
+        _wf_save_task = core.spawn(_save_wf_cache_later())
+
+async def compute_waveform(path: str, bars: int = 1000, background: bool = False) -> list[float]:
+    """Waveform eines Titels. Jeder Titel wird nur einmal gleichzeitig gerechnet:
+    die Oberflaeche fragt nach 2,5 s nach, und auf langsamen Platten lief
+    dieselbe Berechnung dadurch mehrfach und bremste sich selbst aus."""
+    if bars == 1000:
+        hit = _wf_cached(path)
+        if hit is not None:
+            return hit
+    if not os.path.exists(path):
+        return []
+    task = _wf_running.get(path)
+    if task is None:
+        loop = asyncio.get_running_loop()
+        if background:
+            fut = loop.run_in_executor(_WF_BG_POOL, _waveform_sync, path, bars, _BELOW_NORMAL)
+        else:
+            fut = loop.run_in_executor(_WF_POOL, _waveform_if_wanted, path, bars)
+        task = _wf_running[path] = fut
+        fut.add_done_callback(lambda _f: _wf_running.pop(path, None))
+    data = await asyncio.shield(task)
+    if data and path not in _wf_cache:
+        _wf_remember(path, data, mem=not background)
+    _wf_schedule_save()
     return data
 
-def _waveform_sync(path: str, bars: int) -> list[float]:
+async def _wf_prepare(path: str):
+    """Im Hintergrund vorbereiten. Unlesbares nicht immer wieder versuchen —
+    ausser es lief schon eine Anfrage der Oberflaeche (die darf abbrechen)."""
+    shared = path in _wf_running
+    if not await compute_waveform(path, background=True) and not shared:
+        _wf_failed.add(path)
+
+def _waveform_if_wanted(path: str, bars: int) -> list[float]:
+    # Beim schnellen Durchklicken: laengst uebersprungene Titel nicht mehr rechnen
+    if _wf_wanted and path not in _wf_wanted.values():
+        return []
+    return _waveform_sync(path, bars)
+
+def _wf_library_todo() -> list[str]:
+    """Titel der Bibliothek ohne gemerkte Waveform (liest je Datei nur Groesse/Datum).
+    Was nur in der Cloud liegt, bleibt aussen vor: sonst lueden die Waveforms
+    nach und nach die ganze Sammlung herunter."""
+    d, out = _wf_disk_dict(), []
+    for lt in list(_state["library"]):
+        p = lt.get("path")
+        if not p or lt.get("missing") or lt.get("unanalyzable") or p in _wf_cache or p in _wf_failed:
+            continue
+        key = _wf_key(p)
+        if key and key not in d and not core.cloud_only(p):
+            out.append(p)
+    return out[:max(0, _WF_DISK_MAX - len(d))]
+
+async def _wf_ahead_once() -> bool:
+    """Den naechsten kommenden Titel der Warteschlange vorbereiten. False = alle fertig.
+    Liegt einer nur in der Cloud, wird er dabei geladen — das ist hier gewollt:
+    er wird gleich gespielt und soll dann nicht erst laden muessen."""
+    ci = _state.get("current_idx", -1)
+    for i, t in enumerate(_state["queue"][max(0, ci):max(0, ci) + _WF_AHEAD]):
+        p = t.get("path")
+        if not p or p in _wf_failed or p in _unanalyzable_paths or not os.path.exists(p):
+            continue
+        # Auch die Lautheit: sonst startet ein neuer Titel unangepasst laut
+        if i < 4 and t.get("lufs", -99) <= -90 and p not in _ahead_enriched:
+            _ahead_enriched.add(p)
+            await _enrich_track(p)
+            return True
+        if _wf_cached(p) is None:
+            await _wf_prepare(p)
+            return True
+    return False
+
+_ahead_enriched: set[str] = set()
+
+async def _wf_ahead_loop():
+    """Waveforms vorausberechnen: zuerst die Warteschlange, danach nach und nach
+    die Bibliothek. Frueher entstand jede erst, wenn der Titel dran war —
+    von 5019 Titeln waren 74 fertig (11/2026)."""
+    await asyncio.sleep(15)
+    loop = asyncio.get_running_loop()
+    todo: list[str] = []
+    next_look = time.monotonic() + 60      # Start und Tag-Abgleich gehen vor
+    while True:
+        try:
+            if await _wf_ahead_once():
+                continue
+            if not todo and time.monotonic() >= next_look:
+                todo = await loop.run_in_executor(None, _wf_library_todo)
+                next_look = time.monotonic() + 900
+                if todo:
+                    print(f"[waveform] {len(todo)} Titel werden im Hintergrund vorbereitet", flush=True)
+            if todo:
+                p = todo.pop(0)
+                if os.path.exists(p) and not core.cloud_only(p):
+                    await _wf_prepare(p)
+                await asyncio.sleep(4 if _state.get("playing") else 0.2)
+            else:
+                _wf_schedule_save()          # beim Messen nebenbei Entstandenes
+                await asyncio.sleep(3)
+        except Exception as e:
+            print(f"[waveform] {e}", flush=True)
+            await asyncio.sleep(30)
+
+def _waveform_sync(path: str, bars: int, flags: int = 0) -> list[float]:
     try:
         proc = subprocess.Popen(
             [core.FFMPEG, "-nostdin", "-i", path,
              "-filter:a", "aformat=channel_layouts=mono",
              "-acodec", "pcm_s16le", "-f", "s16le", "-ar", "8000", "-"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW | flags)
         raw = proc.stdout.read()
         proc.wait()
+        return _waveform_from_pcm(raw, bars)
+    except Exception:
+        return []
+
+def _waveform_from_pcm(raw: bytes, bars: int) -> list[float]:
+    """Mono, 8 kHz, 16 Bit → bars Balken (0–1)."""
+    try:
         if not raw or len(raw) < 4:
             return []
         if _numpy_ok():
@@ -1116,7 +1306,7 @@ def _normalize_one_sync(path: str, target_lufs: float, target_tp: float,
         # Pass 1 – measure
         p1 = subprocess.run(
             [core.FFMPEG, "-nostdin", "-i", path,
-             "-af", f"loudnorm=I={target_lufs}:TP={target_tp}:LRA=11:print_format=json",
+             "-af", f"loudnorm=I={target_lufs}:TP={target_tp}:LRA=11:dual_mono=true:print_format=json",
              "-f", "null", "-"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, creationflags=_NO_WINDOW)
         meas = {}
@@ -1136,14 +1326,14 @@ def _normalize_one_sync(path: str, target_lufs: float, target_tp: float,
                 pass
         # Pass 2 – apply
         if meas:
-            af = (f"loudnorm=I={target_lufs}:TP={target_tp}:LRA=11"
+            af = (f"loudnorm=I={target_lufs}:TP={target_tp}:LRA=11:dual_mono=true"
                   f":measured_I={meas.get('input_i', target_lufs)}"
                   f":measured_TP={meas.get('input_tp', target_tp)}"
                   f":measured_LRA={meas.get('input_lra', 11)}"
                   f":measured_thresh={meas.get('input_thresh', -30)}"
                   f":linear=true:print_format=none")
         else:
-            af = f"loudnorm=I={target_lufs}:TP={target_tp}:LRA=11"
+            af = f"loudnorm=I={target_lufs}:TP={target_tp}:LRA=11:dual_mono=true"
         br, sr = _audio_stream_info(path)
         codec = []
         if ext in _REENCODE:

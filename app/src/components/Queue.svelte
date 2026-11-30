@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from './EmptyState.svelte'
   import { get } from 'svelte/store'
   import { keyCompat } from '../lib/keys.js'
   import KeyChip from './KeyChip.svelte'
@@ -623,7 +624,7 @@
               </button>
             {/each}
             <div class="ctx-sep"></div>
-            <button onclick={clearQueue} class="ctx-danger">Queue leeren</button>
+            <button onclick={clearQueue} class="ctx-danger">Warteschlange leeren</button>
           </div>
         {/if}
       </div>
@@ -660,7 +661,10 @@
   <div class="queue-list" bind:this={qListEl} onscroll={onQScroll} onwheel={userActed} ontouchmove={userActed} onpointerdown={userActed} onkeydown={userActed}
        onpointerenter={() => { qHover = true }} onpointerleave={() => { qHover = false; userActed() }}>
     {#if $queue.length === 0}
-      <div class="empty">Queue leer · Tracks aus der Bibliothek hierher ziehen</div>
+      <EmptyState icon="ti-playlist" title="Die Warteschlange ist leer"
+                  text="Zieh Titel aus der Bibliothek hierher, oder Rechtsklick auf einen Titel → „Zur Warteschlange“."
+                  action={$playlists.length ? 'Playlist öffnen' : ''} actionIcon="ti-playlist-add"
+                  onaction={() => { if (!showMenu) toggleMenu(); showPlaylists = true }} />
     {:else}
       {#if qStart > 0}<div class="q-spacer" style="height:{qStart * qRowH}px"></div>{/if}
       {#each qVisible as track, j}
@@ -745,12 +749,12 @@
     {#if qSelected.size > 0}
       <label class="dlg-check">
         <input type="checkbox" bind:checked={plSaveOnlySelected} />
-        Nur markierte Tracks speichern ({qSelected.size})
+        Nur markierte Titel speichern ({qSelected.size})
       </label>
     {/if}
     <label class="dlg-check">
       <input type="checkbox" bind:checked={plClearAfterSave} />
-      Queue nach dem Speichern leeren
+      Warteschlange nach dem Speichern leeren
     </label>
     <div class="dlg-actions">
       <button class="btn" onclick={() => plNameDialog = false}>Abbrechen</button>
@@ -763,8 +767,8 @@
 {#if dlgClearPending}
 <div class="dlg-overlay" onclick={() => dlgClearPending = false} role="dialog">
   <div class="dlg" onclick={(e) => e.stopPropagation()}>
-    <div class="dlg-title">Queue leeren?</div>
-    <div class="dlg-hint">Alle {$queue.length} Tracks werden entfernt.</div>
+    <div class="dlg-title">Warteschlange leeren?</div>
+    <div class="dlg-hint">Alle {$queue.length} Titel werden entfernt.</div>
     <div class="dlg-actions">
       <button class="btn" onclick={() => dlgClearPending = false}>Abbrechen</button>
       <button class="btn btn-danger"

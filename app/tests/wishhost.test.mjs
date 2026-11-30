@@ -1,7 +1,14 @@
 // Feste Adresse im Musikwunsch-Code (node --test)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { wishHostMismatch } from '../src/lib/wishhost.js'
+import { wishHostMismatch, wifiQrText } from '../src/lib/wishhost.js'
+
+test('WLAN-Code: Format und Sonderzeichen', () => {
+  assert.equal(wifiQrText('Testnetz', 'beispiel'), 'WIFI:T:WPA;S:Testnetz;P:beispiel;;')
+  assert.equal(wifiQrText('Café; Bar', 'a:b,c"d\\e'), 'WIFI:T:WPA;S:Café\\; Bar;P:a\\:b\\,c\\"d\\\\e;;')
+  assert.equal(wifiQrText('Offen', ''), 'WIFI:T:nopass;S:Offen;;')
+  assert.equal(wifiQrText('  ', 'x'), '')
+})
 
 const st = (o) => ({ running: true, services: { wishes: true }, ip: '10.0.0.7', ...o })
 

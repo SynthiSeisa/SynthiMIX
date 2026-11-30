@@ -198,7 +198,10 @@ def _ytm_api_search_sync(query: str, n: int) -> list[dict] | None:
                 for x in parts[-1].split(":"):
                     dur = dur * 60 + int(x)
             artist = parts[0] if parts else ""
-            out.append({"url": f"https://music.youtube.com/watch?v={vid}", "title": title,
+            # ATV = reine Song-Fassung, OMV = Musikvideo, UGC = Upload von Nutzern
+            art = re.search(r'"musicVideoType": "(\w+)"', json.dumps(r.get("overlay") or cols[0]))
+            out.append({"mv_type": art.group(1) if art else "",
+                        "url": f"https://music.youtube.com/watch?v={vid}", "title": title,
                         "artist": artist, "uploader": artist, "duration": dur,
                         "album": parts[1] if len(parts) > 2 else "",
                         "thumbnail": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",

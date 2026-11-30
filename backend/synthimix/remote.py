@@ -35,7 +35,7 @@ def _remote_status_msg(**extra) -> dict:
     # Code druckt man daheim vor dem Event aus.
     host = _state.get("wish_host") or ip
     return {"type": "remote_status", "running": running, "services": dict(_remote_services),
-            "ip": ip, "wish_host": _state.get("wish_host", ""),
+            "ip": ip, "wish_host": _state.get("wish_host", ""), "wish_limit": wish_limit(),
             "wish_url": f"http://{host}:{_remote_port}/wunsch",
             **({"port": _remote_port, "url": _remote_urls(ip)["url"]} if running else {}), **extra}
 _remote_port = 8080
@@ -184,6 +184,29 @@ _WISH_PLAYED_WINDOW = 12 * 3600   # "lief schon" gilt fuer die letzten 12 Stunde
 # kommt. Nur im Speicher: nach einem Neustart zaehlt der neue Abend.
 _wish_outcomes: dict[int, dict] = {}
 
+# ── Angenommene Wuensche: der Reihe nach ────────────────────────────────────
+# "Naechster" setzte jeden Wunsch direkt hinter den laufenden Titel — bei
+# mehreren lief der zuerst angenommene dadurch zuletzt. Jetzt tragen sie eine
+# Markierung (wish_next), und der neue kommt hinter den letzten markierten.
+def wish_next_pos() -> int:
+    """Platz fuer den naechsten mit "Naechster" angenommenen Wunsch."""
+    q, start = _state["queue"], _state.get("current_idx", -1) + 1
+    return next((i + 1 for i in range(len(q) - 1, start - 1, -1)
+                 if q[i].get("wish_next") and not q[i].get("played")), start)
+
+def wish_forget_order(items):
+    """Markierung entfernen, wenn der DJ die Warteschlange neu mischt oder
+    sortiert — sonst landete der naechste Wunsch irgendwo weit hinten."""
+    for it in items:
+        it.pop("wish_next", None)
+
+def wish_moved(i: int):
+    """Titel i wurde von Hand verschoben: zaehlt nur noch zu den Wuenschen,
+    wenn er direkt neben einem anderen Wunsch gelandet ist."""
+    q = _state["queue"]
+    if not any(0 <= j < len(q) and q[j].get("wish_next") for j in (i - 1, i + 1)):
+        q[i].pop("wish_next", None)
+
 def _guest_wish_status(wid: int) -> dict | None:
     """Stand eines Wunsches aus Sicht des Gastes. Keine Pfade, keine IPs."""
     q, ci = _state.get("queue", []), _state.get("current_idx", -1)
@@ -224,7 +247,7 @@ def _guest_now_next() -> dict:
                 "artist": t.get("artist", "") or (lib.get(t.get("path")) or {}).get("artist", "")}
     now = _t(q[ci]) if 0 <= ci < len(q) and _state.get("playing") else None
     nxt = [_t(t) for t in q[ci + 1:] if not t.get("played")][:3]
-    return {"now": now, "next": nxt}
+    return {"now": now, "next": nxt, "limit": wish_limit()}
 
 def _wish_title_status(title: str) -> dict:
     """Laeuft der Titel schon, lief er bereits, oder wuenscht ihn schon wer?"""
@@ -276,7 +299,7 @@ async def _process_wish(wish: dict):
         eintrag = next((d for d in _state.get("downloads", [])
                         if d.get("url") == wish["url"] and d.get("error_msg")), None)
         grund = (eintrag or {}).get("error_msg") or "Download fehlgeschlagen"
-        _set("fehler", error=grund[:120]); await push_wishes(); return
+        _set("fehler", error=grund[:250]); await push_wishes(); return
 
     _set("analysiert", path=path, keep_file=path in vorher)
     await push_wishes()
@@ -352,8 +375,18 @@ async def wish_page():
     return HTMLResponse(_WISH_HTML)
 
 # Wie viele offene Wuensche ein Geraet gleichzeitig haben darf. Ohne Grenze
-# kippt ein einzelner Spassvogel die Liste voll.
-_WISH_LIMIT_PER_CLIENT = 3      # steht auch als Hinweis in web/wunsch.html
+# kippt ein einzelner Spassvogel die Liste voll. Einstellbar unter
+# Einstellungen → Wuensche, 0 = unbegrenzt.
+_WISH_LIMIT_DEFAULT = 3
+
+def clean_wish_limit(v) -> int:
+    try:
+        return max(0, min(50, int(v)))
+    except (TypeError, ValueError):
+        return _WISH_LIMIT_DEFAULT
+
+def wish_limit() -> int:
+    return clean_wish_limit(_state.get("wish_limit"))
 
 @remote_app.websocket("/wunsch/ws")
 async def wish_ws(websocket: WebSocket):
@@ -407,9 +440,11 @@ async def wish_ws(websocket: WebSocket):
                         continue
 
                 offen = [w for w in _state.get("wishes", []) if w.get("from") == who]
-                if len(offen) >= _WISH_LIMIT_PER_CLIENT:
+                if 0 < wish_limit() <= len(offen):
                     await websocket.send_text(json.dumps({"type": "wish_deny",
-                        "text": f"Du hast schon {len(offen)} Wünsche offen. Warte, bis der DJ sie bearbeitet hat."}))
+                        "text": "Du hast schon einen Wunsch offen. Warte, bis der DJ ihn bearbeitet hat."
+                        if len(offen) == 1 else
+                        f"Du hast schon {len(offen)} Wünsche offen. Warte, bis der DJ sie bearbeitet hat."}))
                     continue
 
                 # Schon gewuenscht? Dann nur hochzaehlen — das zeigt dem DJ,
@@ -497,11 +532,37 @@ def _wish_library_hits(query: str, limit: int = 5) -> list[dict]:
         if lt.get("missing") or not lt.get("path"):
             continue
         text = f"{lt.get('title', '')} {lt.get('artist', '')}".lower()
-        if all(w in text for w in words):
+        # Musikvideos aus der Sammlung nicht anbieten (Intro, Pausen, Geraeusche) —
+        # der Gast bekommt dafuer die Song-Version von YouTube Music. Auch der
+        # Dateiname zaehlt: der Titel kann laengst aufgeraeumt sein.
+        if all(w in text for w in words) and not _wish_is_video(lt.get("title", "")) \
+                and not _wish_is_video(Path(lt["path"]).stem):
             hits.append(lt)
             if len(hits) >= limit:
                 break
     return hits
+
+# Musikvideo, Lyric-Video, Visualizer … im Titel. "(Video Mix)", "Official
+# Audio" und Songs wie "Video Games" sind keine Videos.
+_WISH_VIDEO_TITLE_RE = re.compile(
+    r"\b(?:official|offizielles?r?)\s+(?:[\w-]+\s+){0,2}(?:video|musikvideo|videoclip|clip|mv|visual(?:i[sz]er)?)\b"
+    r"|\bmusic[\s-]+video\b|\blyri[ck]s?[\s-]?video\b|\bvideo\s+oficial\b|\bmusikvideo\b|\bvideo\s?clip\b|\bclip\s+officiel\b|\bvisuali[sz]er\b"
+    r"|[\(\[](?![^\)\]]*\b(?:mix|remix|edit|version)\b)[^\)\]]*\b(?:video|lyrics?|mv)\b[^\)\]]*[\)\]]"
+    r"|\S[\s-]+lyrics\s*$", re.IGNORECASE)
+
+def _wish_is_video(title: str) -> bool:
+    return bool(_WISH_VIDEO_TITLE_RE.search(title or ""))
+
+def _wish_song_ok(r: dict) -> bool:
+    """Treffer von YouTube Music, den Gaeste wuenschen duerfen: nur die reine
+    Song-Fassung. Auch der Filter "Songs" liefert ab und zu ein Musikvideo —
+    das verraet nur die Art des Treffers, nicht der Titel."""
+    title, art = r.get("title", ""), r.get("mv_type") or ""
+    if art and art != "MUSIC_VIDEO_TYPE_ATV":
+        return False
+    if not art and _wish_is_video(title):
+        return False
+    return not (search._is_unwanted_result(r) or search.LIVE_RE.search(title) or _WISH_SKIP_RE.search(title))
 
 _WISH_SKIP_RE = re.compile(r"\b(instrumental|karaoke|acapella|a\s*cappella|sped\s*up|slowed|nightcore|8d\s*audio|backing\s*track)\b", re.IGNORECASE)
 
@@ -539,11 +600,9 @@ async def _do_wish_search(query: str, ws: WebSocket):
     # keine Instrumentals, Karaoke- oder Live-Fassungen
     songs = await search._ytm_songs(query, 10, details=False)
     if songs and not all(r.get("duration") for r in songs):
-        await _send(lib_hits + online(songs), False)
+        await _send(lib_hits + online([r for r in songs if _wish_song_ok(r)]), False)
         await search._ytm_fill_details(songs)
-    songs = [r for r in songs if not search._is_unwanted_result(r) and not search.LIVE_RE.search(r.get("title", ""))
-             and not _WISH_SKIP_RE.search(r.get("title", ""))]
-    await _send(lib_hits + online(songs), True)
+    await _send(lib_hits + online([r for r in songs if _wish_song_ok(r)]), True)
 
 _icon_png: dict[int, bytes] = {}
 
@@ -617,6 +676,7 @@ async def remote_ws_endpoint(websocket: WebSocket):
                     if ci == fi:            _state["current_idx"] = ti
                     elif fi < ci <= ti:     _state["current_idx"] = ci - 1
                     elif ti <= ci < fi:     _state["current_idx"] = ci + 1
+                    wish_moved(ti)
                     store.save_queue()
                     await core.push_queue()
             elif t == "queue_remove":

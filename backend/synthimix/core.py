@@ -257,6 +257,36 @@ _state: dict[str, Any] = {
     "auto_remove_played": False,
 }
 
+# ── Nur in der Cloud ────────────────────────────────────────────────────────
+# Nextcloud, OneDrive & Co. ("virtuelle Dateien"): die Datei ist sichtbar, ihr
+# Inhalt liegt aber nur auf dem Server und wird beim ersten Lesen geladen.
+# 11/2026: 999 von 5019 Titeln. Attribute abfragen laedt nichts herunter.
+_CLOUD_ATTRS = 0x00400000 | 0x00040000 | 0x00001000     # RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
+
+def cloud_only(path: str) -> bool:
+    try:
+        return bool(getattr(os.stat(path), "st_file_attributes", 0) & _CLOUD_ATTRS)
+    except OSError:
+        return False
+
+def fetch_local(path: str) -> bool:
+    """Inhalt einer Cloud-Datei holen. True nur, wenn sie danach wirklich lokal liegt."""
+    try:
+        with open(path, "rb") as f:
+            while f.read(1 << 20):
+                pass
+    except OSError as e:
+        print(f"[cloud] {os.path.basename(path)}: {e}", flush=True)
+        return False
+    return not cloud_only(path)
+
+main_loop: asyncio.AbstractEventLoop | None = None       # gesetzt beim Start
+
+def tell(msg: dict):
+    """broadcast() aus einem Hintergrund-Thread."""
+    if main_loop is not None and not main_loop.is_closed():
+        main_loop.call_soon_threadsafe(lambda: spawn(broadcast(msg)))
+
 # ── broadcast ────────────────────────────────────────────────────────────────
 async def broadcast(msg: dict):
     dead = set()

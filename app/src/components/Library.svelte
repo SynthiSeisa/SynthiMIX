@@ -1,6 +1,8 @@
 <script>
+  import EmptyState from './EmptyState.svelte'
+  import { columnsToHide } from '../lib/columns.js'
   import { onMount, untrack, tick } from 'svelte'
-  import { library, queue, scanStatus, playlists, send, normalizeProgress, dlHistory, scanRecursive, playlistContent, playlistRenamed, appSettings, downloadTree, downloadTreeLoaded, skipNextCrossfade, analyzeProgress, selectionOwner, favorites, trackIdentified, acoustidApiKey, openSettings, connected, qualityScan, revealPath, excludedFolders, watchedFolders, downloadDir, startQualityBatch, startVideoScan, playlistImported, openSetLoudness, importPlaylistFile, playlistFolders, playlistFolderResult, undoAction, runUndo, notify } from '../stores/ws.js'
+  import { askConfirm, library, queue, scanStatus, playlists, send, normalizeProgress, dlHistory, scanRecursive, playlistContent, playlistRenamed, appSettings, downloadTree, downloadTreeLoaded, skipNextCrossfade, analyzeProgress, selectionOwner, favorites, trackIdentified, acoustidApiKey, openSettings, connected, qualityScan, revealPath, excludedFolders, watchedFolders, downloadDir, startQualityBatch, startVideoScan, playlistImported, openSetLoudness, importPlaylistFile, playlistFolders, playlistFolderResult, undoAction, runUndo, notify } from '../stores/ws.js'
   import BetterVersionDialog from './BetterVersionDialog.svelte'
   import { keySortValue } from '../lib/keys.js'
   import { rawIndexAt, rangePaths, edgeScroll, isSweepMove } from '../lib/sweepselect.js'
@@ -1063,10 +1065,15 @@
     _savedOrder.splice(prev ? _savedOrder.indexOf(prev) + 1 : 0, 0, k)
   }
   let colOrder   = $state(_savedOrder)
-  const cols     = $derived(colOrder.map(k => ALL_COL_DEFS.find(c => c.key === k)).filter(c => c && colVisible[c.key]))
+  // Zu wenig Platz: unwichtige Spalten gerade nicht zeigen (die Auswahl bleibt)
+  let colAuto    = $state(_cs.auto !== false)
+  let colSpace   = $state({ avail: 0, fixed: 0, per: 0 })
+  const colsOn   = $derived(colOrder.map(k => ALL_COL_DEFS.find(c => c.key === k)).filter(c => c && colVisible[c.key]))
+  const colsHidden = $derived(colAuto ? columnsToHide(colsOn.map(c => c.key), colWidths, colSpace.avail, colSpace.fixed, colSpace.per, sortShown ? sortCol : '') : [])
+  const cols     = $derived(colsOn.filter(c => !colsHidden.includes(c.key)))
 
   function saveColState() {
-    try { localStorage.setItem('libColState', JSON.stringify({ widths: colWidths, visible: colVisible, order: colOrder })) } catch {}
+    try { localStorage.setItem('libColState', JSON.stringify({ widths: colWidths, visible: colVisible, order: colOrder, auto: colAuto })) } catch {}
   }
   // Legacy key cleanup
   try { localStorage.removeItem('libColWidths') } catch {}
@@ -1106,12 +1113,21 @@
   let titleExtra = $state(0)
   function fitTitle() {
     if (!_colHeaderEl || !_rowsEl) return
+    // Platz messen: alles ausser den Spalten selbst (Rand, Zusatzspalten) ist fest
+    let fixed = 0, per = 0
+    for (const ch of _colHeaderEl.children) {
+      if (ch.classList.contains('col-resize-handle')) per = ch.offsetWidth
+      else if (!ch.dataset.col) fixed += ch.offsetWidth
+    }
+    const space = Math.min(_rowsEl.clientWidth, _colHeaderEl.clientWidth)
+    if (space !== colSpace.avail || fixed !== colSpace.fixed || per !== colSpace.per) colSpace = { avail: space, fixed, per }
     if (!cols.some(c => c.key === 'title')) { if (titleExtra) titleExtra = 0; return }
     let sum = 0
     for (const ch of _colHeaderEl.children) sum += ch.offsetWidth
     const natural = sum - titleExtra
     const avail = Math.min(_rowsEl.clientWidth, _colHeaderEl.clientWidth)
-    const ex = Math.max(0, Math.floor(avail - natural))
+    // Reicht auch das Ausblenden nicht ganz, gibt die Titelspalte etwas ab (nie unter 150 px)
+    const ex = Math.max(colAuto ? Math.min(0, 150 - colWidths.title) : 0, Math.floor(avail - natural))
     if (ex !== titleExtra) titleExtra = ex
   }
   $effect(() => {
@@ -1389,7 +1405,7 @@
     folderCtx = null
     const tracks = tracksInFolder(fp, recursive)
     if (tracks.length === 0) {
-      alert(`Keine Tracks aus diesem Ordner in der Bibliothek gefunden.\nOrdner: ${fp}`)
+      notify(`Aus „${fp.split(/[\\/]/).filter(Boolean).pop()}“ ist kein Titel in der Bibliothek.`)
       return
     }
     // Eine Anfrage fuer alle — das Backend arbeitet sie nacheinander ab
@@ -1406,17 +1422,17 @@
     selected = new Set()
   }
 
-  function excludeFolderFromLibrary() {
+  async function excludeFolderFromLibrary() {
     if (!folderCtx) return
     const fp = folderCtx.path
     folderCtx = null
     const toRemove = tracksInFolder(fp)
     if (toRemove.length === 0) {
-      alert(`Keine Tracks aus diesem Ordner in der Bibliothek gefunden.\nOrdner: ${fp}`)
+      notify(`Aus „${fp.split(/[\\/]/).filter(Boolean).pop()}“ ist kein Titel in der Bibliothek.`)
       return
     }
-    if (!confirm(`${toRemove.length} Titel aus der Bibliothek ausschließen? Die Dateien bleiben.\n\n` +
-                 `Rückgängig: Rechtsklick auf den Ordner → „Wieder in die Bibliothek aufnehmen“.`)) return
+    if (!await askConfirm({ title: `${toRemove.length} Titel aus der Bibliothek ausschließen?`, ok: 'Ausschließen',
+          text: 'Die Dateien bleiben.\nRückgängig: Rechtsklick auf den Ordner → „Wieder in die Bibliothek aufnehmen“.' })) return
     // Das Backend merkt sich den Ordner — einzeln entfernte Titel holte der
     // Ordner-Waechter frueher nach wenigen Sekunden zurueck.
     send({ type: 'exclude_folder', folder: fp })
@@ -1609,13 +1625,17 @@
     if ($selectionOwner === 'queue' && selected.size > 0) selected = new Set()
   })
 
-  function removeHiddenDupes() {
-    if (!confirm(`${dupesHidden.size} Kopien in den Papierkorb?\n\nDie mit ✓ markierte Datei jedes Songs bleibt.`)) return
-    trashPaths([...dupesHidden])
+  async function removeHiddenDupes() {
+    // Genau das, wonach gefragt wurde — die Liste kann sich waehrenddessen aendern
+    const paths = [...dupesHidden]
+    if (!await askConfirm({ title: `${paths.length} Kopien in den Papierkorb?`, ok: 'In den Papierkorb', danger: true,
+          text: 'Die mit ✓ markierte Datei jedes Titels bleibt.' })) return
+    trashPaths(paths)
   }
 
-  function clearPlayHistory() {
-    if (!confirm('Wiedergabe-Verlauf löschen? Alle Abspielzähler werden auf 0 zurückgesetzt.')) return
+  async function clearPlayHistory() {
+    if (!await askConfirm({ title: 'Wiedergabe-Verlauf löschen?', ok: 'Verlauf löschen', danger: true,
+          text: 'Alle Abspielzähler werden auf 0 zurückgesetzt. Das lässt sich nicht rückgängig machen.' })) return
     send({ type: 'clear_play_history' })
   }
 
@@ -2006,7 +2026,7 @@
             {:else if pl.track_count > 0}
               <span class="t-count">{pl.track_count}</span>
             {/if}
-            <span class="row-act" role="button" tabindex="0" title="In Queue laden" aria-label="In Queue laden"
+            <span class="row-act" role="button" tabindex="0" title="In die Warteschlange laden" aria-label="In die Warteschlange laden"
                   onclick={(e) => { e.stopPropagation(); loadPlaylistToQueue(pl.path) }}
                   onkeydown={(e) => e.key === 'Enter' && (e.stopPropagation(), loadPlaylistToQueue(pl.path))}><i class="ti ti-playlist-add"></i></span>
             <span class="row-act row-act-danger" role="button" tabindex="0" title="Playlist löschen" aria-label="Playlist löschen"
@@ -2239,7 +2259,7 @@
       {#if navMode.startsWith('playlist:')}
         {@const activePlPath = navMode.slice(9)}
         <button class="btn btn-sm" onclick={() => loadPlaylistToQueue(activePlPath)}
-                title="Gesamte Playlist in Queue laden"><i class="ti ti-playlist-add"></i> In Queue</button>
+                title="Ganze Playlist in die Warteschlange laden"><i class="ti ti-playlist-add"></i> Einreihen</button>
       {/if}
       {#if navMode === 'recent' && filtered.length > 0}
         <button class="btn btn-sm btn-danger" onclick={clearPlayHistory}
@@ -2254,7 +2274,7 @@
         </button>
       {/if}
       {#if filtered.length > 0 && selected.size === 0}
-        <button class="btn btn-icon btn-sm" onclick={addAllToQueue} title="Alle angezeigten Titel einreihen" aria-label="Alle angezeigten Titel einreihen"><i class="ti ti-playlist-add"></i></button>
+        <button class="btn btn-sm" onclick={addAllToQueue} title="Alle angezeigten Titel in die Warteschlange legen"><i class="ti ti-playlist-add"></i> Alle einreihen</button>
       {/if}
     </div>
     {#if navMode === 'quality'}
@@ -2337,6 +2357,7 @@
         {/if}
         {#each cols as col, ci}
           <button
+            data-col={col.key}
             class="col-btn {ci === 0 ? 'col-first' : ''} {sortCol === col.key && sortShown ? 'sort-active' : ''}"
             style="width:{colWidths[col.key] + (col.key === 'title' ? titleExtra : 0)}px;flex-shrink:0;{ci === 0 ? 'text-align:left' : ''};position:relative"
             draggable="true"
@@ -2362,10 +2383,15 @@
               {#if c.key !== 'title'}
                 <label class="col-picker-item" onclick={(e) => e.stopPropagation()}>
                   <input type="checkbox" checked={colVisible[c.key]} onchange={() => { colVisible[c.key] = !colVisible[c.key]; saveColState() }}>
-                  {c.label}
+                  {c.label}{#if colsHidden.includes(c.key)}<span class="col-nospace">kein Platz</span>{/if}
                 </label>
               {/if}
             {/each}
+            <label class="col-picker-item col-auto" onclick={(e) => e.stopPropagation()}
+                   title="Aus: alle gewählten Spalten bleiben, bei wenig Platz scrollst du seitlich">
+              <input type="checkbox" checked={colAuto} onchange={() => { colAuto = !colAuto; saveColState() }}>
+              Bei wenig Platz ausblenden
+            </label>
           </div>
         {/if}
       </div>
@@ -2375,13 +2401,16 @@
          ondragover={listDragOver} ondragleave={() => dragOverList = false} ondrop={listDrop} role="grid" tabindex="-1"
          onmousedown={(e) => { if (!e.target?.closest?.('.row') && e.offsetX < e.currentTarget.clientWidth && e.offsetY < e.currentTarget.clientHeight) sweepDown(e, null, 0) }}>
       {#if filtered.length === 0}
-        <div class="empty">
-          {navMode.startsWith('playlist:') && !$playlistContent[navMode.slice(9)]
-            ? 'Lade Playlist…'
-            : $library.length === 0
-              ? 'Noch keine Tracks · Ordner scannen'
-              : 'Keine Treffer'}
-        </div>
+        {#if navMode.startsWith('playlist:') && !$playlistContent[navMode.slice(9)]}
+          <div class="empty">Lade Playlist…</div>
+        {:else if $library.length === 0}
+          <EmptyState icon="ti-music" title="Noch keine Musik" text="Wähle den Ordner mit deiner Musik. SynthiMIX liest ihn ein, deine Dateien bleiben, wo sie sind."
+                      action="Musikordner auswählen" actionIcon="ti-folder-plus" onaction={scanLibrary} />
+        {:else if search.trim()}
+          <EmptyState icon="ti-search" title="Keine Treffer" text="Vielleicht anders geschrieben? Gesucht wird in Titel, Künstler, Ordner und Tonart." />
+        {:else}
+          <EmptyState icon="ti-list" title="Hier sind keine Titel" />
+        {/if}
         {#if search.length > 2 && $library.length > 0}
           <div class="yt-fallback">
             <span class="yt-hint">Nicht in Bibliothek —</span>
@@ -2701,7 +2730,7 @@
       {#if dlgDeletePaths.length === 1}
         <div class="dlg-hint">„{dlgDeletePaths[0].title}" wird in den Papierkorb verschoben.</div>
       {:else}
-        <div class="dlg-hint">{dlgDeletePaths.length} Tracks werden in den Papierkorb verschoben.</div>
+        <div class="dlg-hint">{dlgDeletePaths.length} Titel werden in den Papierkorb verschoben.</div>
         <div class="dlg-list">
           {#each dlgDeletePaths as t}
             <div>{t.title}</div>
@@ -2725,11 +2754,11 @@
     <div class="ctx-sep"></div>
     <button onclick={() => { window.electron?.openPath(ctxMenu.track.path); ctxMenu = null }}>Im Explorer zeigen</button>
     {#if selected.size > 1 && selected.has(ctxMenu.track.path)}
-      <button onclick={analyzeSelected}>{selected.size} Tracks analysieren (BPM · LUFS)</button>
+      <button onclick={analyzeSelected}>{selected.size} Titel analysieren (BPM · LUFS)</button>
     {:else if ctxMenu.track.unanalyzable}
-      <button disabled title="Datei ist korrupt oder nicht lesbar">Track analysieren (BPM · LUFS)</button>
+      <button disabled title="Datei ist korrupt oder nicht lesbar">Titel analysieren (BPM · LUFS)</button>
     {:else}
-      <button onclick={() => analyzeTrack(ctxMenu.track)}>Track analysieren (BPM · LUFS)</button>
+      <button onclick={() => analyzeTrack(ctxMenu.track)}>Titel analysieren (BPM · LUFS)</button>
     {/if}
     {#if selected.size > 1 && selected.has(ctxMenu.track.path)}
       <button onclick={() => { fpPaths = [...selected]; closeCtx() }}>{selected.size} Titel per Fingerprint erkennen…</button>
@@ -2752,7 +2781,7 @@
     <div class="ctx-sep"></div>
     {#if navMode.startsWith('playlist:')}
       {#if selected.size > 1 && selected.has(ctxMenu.track.path)}
-        <button class="ctx-danger" onclick={removeSelectedFromPlaylist}>{selected.size} Tracks aus Playlist entfernen</button>
+        <button class="ctx-danger" onclick={removeSelectedFromPlaylist}>{selected.size} Titel aus Playlist entfernen</button>
       {:else}
         <button class="ctx-danger" onclick={() => removeFromPlaylist(ctxMenu.track)}>Aus Playlist entfernen</button>
       {/if}
@@ -2852,7 +2881,7 @@
     <button title="Schreibt die Playlist als .m3u8 — in rekordbox: Datei → Importieren → Playlist importieren"
             onclick={() => { send({ type: 'playlist_export', path: playlistCtx.path }); playlistCtx = null }}>Für rekordbox ausgeben (.m3u8)</button>
     <div class="ctx-sep"></div>
-    <button onclick={() => { loadPlaylistToQueue(playlistCtx.path); playlistCtx = null }}>In Queue laden</button>
+    <button onclick={() => { loadPlaylistToQueue(playlistCtx.path); playlistCtx = null }}>In die Warteschlange laden</button>
     <button onclick={() => { const pl = $playlists.find(p => p.path === playlistCtx.path); if (pl) startPlRename(pl); playlistCtx = null }}>Umbenennen</button>
     {#if $playlistFolders.length}
       {@const cur = $playlists.find(p => p.path === playlistCtx.path)?.folder ?? ''}
@@ -3181,6 +3210,8 @@
     display: flex; align-items: center; gap: var(--sp-2); height: 30px; padding: 0 var(--sp-2);
     border-radius: var(--r-s); cursor: pointer; font-size: var(--fs-body); color: var(--c-tx2); user-select: none;
   }
+  .col-auto { border-top: 1px solid var(--c-br1); }
+  .col-nospace { margin-left: auto; padding-left: var(--sp-3); color: var(--c-tx4); font-size: var(--fs-cap); }
   .col-picker-item:hover { background: var(--c-hover); color: var(--c-tx1); }
 
   /* Zeilen: klare Hoehe (Dichte), dezente Trennlinie statt Zebra,

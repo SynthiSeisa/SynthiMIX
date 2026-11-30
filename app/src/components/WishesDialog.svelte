@@ -3,14 +3,9 @@
 
   let { onclose } = $props()
 
-  // Reihenfolge: was bereit ist zuerst, danach das meistgewünschte.
-  const sorted = $derived.by(() => {
-    const rang = { bereit: 0, analysiert: 1, laedt: 2, neu: 3, fehler: 4 }
-    return [...$wishes].sort((a, b) =>
-      (rang[a.status] ?? 9) - (rang[b.status] ?? 9) ||
-      (b.count ?? 1) - (a.count ?? 1) ||
-      (a.created_at ?? 0) - (b.created_at ?? 0))
-  })
+  // Reihenfolge: älteste zuerst (so kommen sie an), Fehlgeschlagene ans Ende.
+  // Bewusst nicht nach Status: sonst springen die Zeilen beim Laden hin und her.
+  const sorted = $derived([...$wishes].sort((a, b) => (a.status === 'fehler') - (b.status === 'fehler')))
 
   const LABEL = {
     neu:        'wartet',
@@ -44,7 +39,7 @@
       {#if !sorted.length}
         <div class="empty">
           Noch keine Wünsche.<br>
-          Gäste erreichen die Seite über den QR-Code unter Einstellungen → Remote.
+          Gäste erreichen die Seite über den QR-Code unter Einstellungen → Wünsche.
         </div>
       {:else}
         {#each sorted as w (w.id)}
@@ -72,9 +67,9 @@
             <div class="w-btns">
               {#if w.status === 'bereit'}
                 <button class="btn btn-sm btn-primary" onclick={() => send({ type: 'wish_accept', id: w.id, as_next: true })}
-                        title="Direkt als nächsten Titel einreihen"><i class="ti ti-player-track-next"></i> Nächster</button>
+                        title="Als Nächstes spielen, nach den schon angenommenen Wünschen"><i class="ti ti-player-track-next"></i> Nächster</button>
                 <button class="btn btn-sm" onclick={() => send({ type: 'wish_accept', id: w.id })}
-                        title="Ans Ende der Warteschlange"><i class="ti ti-playlist-add"></i> Queue</button>
+                        title="Ans Ende der Warteschlange"><i class="ti ti-playlist-add"></i> Einreihen</button>
               {/if}
               <button class="btn btn-icon btn-sm btn-danger" onclick={() => send({ type: 'wish_reject', id: w.id })}
                       title="Ablehnen — nur eine eigens dafür geladene Datei wandert in den Papierkorb"

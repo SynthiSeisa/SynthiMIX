@@ -3,7 +3,7 @@
   import { theme, density } from '../lib/prefs.js'
   import KeyChip from './KeyChip.svelte'
   import BlendSketch from './BlendSketch.svelte'
-  import { settings, settingsOpen, settingsTab, appSettings, send, toolsInfo, updateProgress,
+  import { askConfirm, leftovers, settings, settingsOpen, settingsTab, appSettings, send, toolsInfo, updateProgress,
            loudnormOnDl, loudnormTarget, loudnormTp, autoMixEnabled, playMode,
            playlistFolderEnabled, dlFilenameFormat, downloadDir, remoteStatus,
            autoScanIntervalMin, scanRecursive, remoteAutostart, dataPlace, diagnoseResult, backupState, dumpUi,
@@ -12,7 +12,7 @@
            fpcalcInstalling, fpcalcInstallError,
            watchedFolders, watchedFolderImpact, ytdlpAutoupdate, excludedFolders, toolUpdates, servicesTest, setupOpen, changelog, followed, followedChannels, followTracks, playlistRenamed, dlParallel, relocateState } from '../stores/ws.js'
   import { infoHints } from '../lib/infohints.js'
-  import { wishHostMismatch } from '../lib/wishhost.js'
+  import { wishHostMismatch, wifiQrText } from '../lib/wishhost.js'
 
   let tab = $state('playback')
 
@@ -211,12 +211,13 @@
 
   const TABS = [
     { id: 'playback', label: 'Wiedergabe', icon: 'ti-player-play' },
-    { id: 'fade',     label: 'Blend',      icon: 'ti-adjustments-horizontal' },
+    { id: 'fade',     label: 'Übergänge',  icon: 'ti-adjustments-horizontal' },
     { id: 'download', label: 'Download',   icon: 'ti-download' },
     { id: 'services', label: 'Dienste',    icon: 'ti-plug' },
     { id: 'look',     label: 'Darstellung', icon: 'ti-palette' },
     { id: 'system',   label: 'System',     icon: 'ti-settings' },
     { id: 'remote',   label: 'Remote',     icon: 'ti-device-mobile' },
+    { id: 'wishes',   label: 'Wünsche',    icon: 'ti-music' },
     { id: 'info',     label: 'Info',       icon: 'ti-info-circle' },
   ]
 
@@ -416,9 +417,9 @@
   // Eigene Adresse vom Backend: die Fernbedienungs-URL traegt jetzt den
   // geheimen Schluessel, daran darf "/wunsch" nicht angehaengt werden.
   const wishUrl = $derived($remoteStatus?.wish_url ?? '')
-  function newRemoteKey() {
-    if (confirm('Neuen Link für die Fernbedienung erzeugen?\n' +
-                'Der alte Link und der alte QR-Code funktionieren danach nicht mehr — am Handy einmal neu scannen.'))
+  async function newRemoteKey() {
+    if (await askConfirm({ title: 'Neuen Link für die Fernbedienung erzeugen?', ok: 'Neuen Link erzeugen',
+          text: 'Der alte Link und der alte QR-Code funktionieren danach nicht mehr. Am Handy einmal neu scannen.' }))
       send({ type: 'remote_new_key' })
   }
 
@@ -445,26 +446,48 @@
   })
   const wishHostDirty = $derived(wishHostInput.trim() !== ($remoteStatus?.wish_host ?? ''))
   const wishMismatch = $derived(wishHostMismatch($remoteStatus))
+  const wishLimit = $derived($remoteStatus?.wish_limit ?? 3)
   function setWishHost(v) { send({ type: 'set_wish_host', value: v }) }
 
   let wishSaved = $state('')
-  // Druckvorlage: grosser Code mit Ueberschrift und Adresse darunter
+  // WLAN fuer Gaeste: steht nur auf dem Zettel, gespeichert nur hier (localStorage)
+  const wifiSsid = $derived($appSettings.wishWifiSsid ?? '')
+  const wifiPass = $derived($appSettings.wishWifiPass ?? '')
+  function setWifi(k, v) { appSettings.update(s => ({ ...s, [k]: v })) }
+
+  // Druckvorlage. Mit WLAN: A4 hochkant, oben "1. WLAN", darunter "2. Musik
+  // wuenschen" — Gaeste muessen erst ins WLAN, sonst geht die Wunschseite nicht.
   async function saveWishPng() {
     if (!wishUrl) return
-    const W = 1200, H = 1560, Q = 960
+    const wifi = wifiQrText(wifiSsid.trim(), wifiPass)
+    const font = (w, px) => `${w} ${px}px "Segoe UI", system-ui, sans-serif`
+    const qr = async (text, size) => {
+      const q = document.createElement('canvas')
+      await QRCode.toCanvas(q, text, { width: size, margin: 2, color: { dark: '#000000', light: '#ffffff' } })
+      return q
+    }
+    const W = wifi ? 1240 : 1200, H = wifi ? 1754 : 1560
     const c = document.createElement('canvas'); c.width = W; c.height = H
     const g = c.getContext('2d')
     g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H)
     g.fillStyle = '#000000'; g.textAlign = 'center'
-    g.font = '700 110px "Segoe UI", system-ui, sans-serif'
-    g.fillText('Musikwunsch', W / 2, 170)
-    g.font = '400 48px "Segoe UI", system-ui, sans-serif'
-    g.fillText('Mit der Handy-Kamera scannen', W / 2, 250)
-    const q = document.createElement('canvas')
-    await QRCode.toCanvas(q, wishUrl, { width: Q, margin: 2, color: { dark: '#000000', light: '#ffffff' } })
-    g.drawImage(q, (W - Q) / 2, 300)
-    g.font = '400 40px "Segoe UI", system-ui, sans-serif'
-    g.fillText('Im WLAN vor Ort: ' + wishUrl, W / 2, 300 + Q + 90, W - 80)
+    if (wifi) {
+      const Q = 560, x = (W - Q) / 2
+      g.font = font(700, 100); g.fillText('Musikwunsch', W / 2, 140)
+      g.font = font(700, 54);  g.fillText('1. Mit dem WLAN verbinden', W / 2, 260)
+      g.drawImage(await qr(wifi, Q), x, 290)
+      g.font = font(400, 40);  g.fillText('WLAN: ' + wifiSsid.trim(), W / 2, 905, W - 80)
+      if (wifiPass) g.fillText('Passwort: ' + wifiPass, W / 2, 955, W - 80)
+      g.font = font(700, 54);  g.fillText('2. Musik wünschen', W / 2, 1080)
+      g.drawImage(await qr(wishUrl, Q), x, 1110)
+      g.font = font(400, 36);  g.fillText(wishUrl, W / 2, 1720, W - 80)
+    } else {
+      const Q = 960
+      g.font = font(700, 110); g.fillText('Musikwunsch', W / 2, 170)
+      g.font = font(400, 48);  g.fillText('Mit der Handy-Kamera scannen', W / 2, 250)
+      g.drawImage(await qr(wishUrl, Q), (W - Q) / 2, 300)
+      g.font = font(400, 40);  g.fillText('Im WLAN vor Ort: ' + wishUrl, W / 2, 300 + Q + 90, W - 80)
+    }
     const p = await window.electron?.savePng?.(c.toDataURL('image/png'), 'Musikwunsch-QR')
     if (p) { wishSaved = p; setTimeout(() => wishSaved = '', 4000) }
   }
@@ -561,12 +584,15 @@
             </div>
             {#if $appSettings.normalizeVolume}
               <div class="row indent">
-                <span class="lbl">Ziel-LUFS</span>
+                <span class="lbl">Ziel-Lautstärke</span>
                 <input type="range" min="-23" max="-5" step="1" value={$appSettings.targetLUFS}
                   oninput={(e) => { const v = +e.target.value; appSettings.update(s => ({...s, targetLUFS: v})) }}
                   onchange={(e) => send({type:'set_normalize_volume', value: $appSettings.normalizeVolume, target_lufs: +e.target.value})} />
                 <span class="val">{$appSettings.targetLUFS} LUFS</span>
               </div>
+              {#if $appSettings.targetLUFS > -14}
+                <div class="hint keep sub">Klingen Titel verschieden laut? Dann −14 LUFS einstellen und am Verstärker lauter drehen. Bei einem lauten Ziel bleiben leise Titel mit starken Spitzen hörbar leiser.</div>
+              {/if}
             {/if}
             <div class="row">
               <span class="lbl">Beim Übergang angleichen</span>
@@ -606,9 +632,9 @@
               </div>
             </div>
             <div class="hint keep sub">
-              {#if queueEnd === 'stop'}Wiedergabe endet nach dem letzten Track
+              {#if queueEnd === 'stop'}Wiedergabe endet nach dem letzten Titel
               {:else if queueEnd === 'automix'}Spielt passende Titel weiter — meist aus der Bibliothek, ab und zu etwas Neues
-              {:else}Queue startet von vorne (alle Tracks){/if}
+              {:else}Die Warteschlange beginnt von vorne{/if}
             </div>
           </div>
 
@@ -616,16 +642,7 @@
         {:else if tab === 'fade'}
 
           <div class="group">
-            <div class="group-title">Übergangslänge</div>
-            <div class="row">
-              <span class="lbl">Messen in</span>
-              <div class="btn-group">
-                <button class="btn btn-sm" class:is-active={($appSettings.cfUnit ?? 'bars') === 'bars'}
-                        onclick={() => appSettings.update(s => ({ ...s, cfUnit: 'bars' }))}>Takten</button>
-                <button class="btn btn-sm" class:is-active={$appSettings.cfUnit === 'sec'}
-                        onclick={() => appSettings.update(s => ({ ...s, cfUnit: 'sec' }))}>Sekunden</button>
-              </div>
-            </div>
+            <div class="group-title">Übergänge</div>
             {#if ($appSettings.cfUnit ?? 'bars') === 'bars'}
               {@const bars = $appSettings.cfBars ?? 16}
               <div class="row">
@@ -651,10 +668,51 @@
               </div>
             {/if}
             <div class="hint">Wie lange der Übergang zwischen zwei Titeln dauert. In Takten ist er bei jedem Tempo musikalisch gleich lang (16 Takte = eine typische Phrase); das Tempo kommt aus dem gemessenen Taktraster, sonst aus dem BPM-Tag.</div>
+
+            <div class="row">
+              <span class="lbl">Intelligenter Fade</span>
+              <button class="tog {$appSettings.smartFade ? 'on' : ''}" aria-label="Intelligenter Fade aktiv"
+                onclick={() => appSettings.update(s => ({...s, smartFade: !s.smartFade}))}></button>
+            </div>
+            <div class="hint keep sub">Überspringt lange Intros und startet den Übergang passend zum Outro.</div>
+
+            <div class="row">
+              <span class="lbl">Auf den Takt mischen</span>
+              <button class="tog {$appSettings.beatAlignCf ? 'on' : ''}" aria-label="Auf den Takt mischen"
+                onclick={() => appSettings.update(s => ({...s, beatAlignCf: !s.beatAlignCf}))}></button>
+            </div>
+            <div class="hint keep sub">Legt die Schläge beider Titel übereinander.</div>
+
+            <div class="row">
+              <span class="lbl">DJ-Modus</span>
+              <button class="tog {$appSettings.djMode ? 'on' : ''}" aria-label="DJ-Modus"
+                disabled={!$appSettings.beatAlignCf}
+                onclick={() => appSettings.update(s => ({...s, djMode: !s.djMode}))}></button>
+            </div>
+            <div class="hint keep sub" class:warn={!$appSettings.beatAlignCf}>
+              {#if $appSettings.beatAlignCf}Baut ab und zu besondere Übergänge ein, zum Beispiel Echo, Filter oder Double Drop.
+              {:else}Braucht „Auf den Takt mischen“.{/if}
+            </div>
           </div>
 
+          <button class="fine-head" class:open={$appSettings.blendFine} aria-expanded={!!$appSettings.blendFine}
+                  onclick={() => appSettings.update(s => ({ ...s, blendFine: !s.blendFine }))}>
+            <span class="fine-name">Feineinstellungen<span class="fine-sub">Kurve, Intro und Outro, Tempo, Phrasen, Bass, DJ-Effekte</span></span>
+            <i class="ti ti-chevron-down fine-chev" aria-hidden="true"></i>
+          </button>
+
+          {#if $appSettings.blendFine}
           <div class="group">
-            <div class="group-title">Überblend-Kurve</div>
+            <div class="group-title">Länge und Kurve</div>
+            <div class="row">
+              <span class="lbl">Messen in</span>
+              <div class="btn-group">
+                <button class="btn btn-sm" class:is-active={($appSettings.cfUnit ?? 'bars') === 'bars'}
+                        onclick={() => appSettings.update(s => ({ ...s, cfUnit: 'bars' }))}>Takten</button>
+                <button class="btn btn-sm" class:is-active={$appSettings.cfUnit === 'sec'}
+                        onclick={() => appSettings.update(s => ({ ...s, cfUnit: 'sec' }))}>Sekunden</button>
+              </div>
+            </div>
             <div class="row">
               <span class="lbl">Lautstärkeverlauf</span>
               <div class="btn-group">
@@ -675,14 +733,9 @@
           </div>
 
           <div class="group">
-            <div class="group-title">Intelligenter Fade</div>
-            <div class="hint">Analysiert die Waveform automatisch und zeigt graue Balken: das Intro (Track startet erst beim Beat) und die Mix-Zone am Outro (wo der Übergang läuft).</div>
-
-            <div class="row">
-              <span class="lbl">Aktiv</span>
-              <button class="tog {$appSettings.smartFade ? 'on' : ''}" aria-label="Intelligenter Fade aktiv"
-                onclick={() => appSettings.update(s => ({...s, smartFade: !s.smartFade}))}></button>
-            </div>
+            <div class="group-title">Intro und Outro</div>
+            <div class="hint">Analysiert die Waveform automatisch und zeigt graue Balken: das Intro (der Titel startet erst beim Beat) und die Mix-Zone am Outro (wo der Übergang läuft).</div>
+            {#if !$appSettings.smartFade}<div class="hint keep warn">Braucht „Intelligenter Fade“.</div>{/if}
 
             <!-- INTRO -->
             <div class="row {$appSettings.smartFade ? '' : 'dimmed'}">
@@ -738,13 +791,8 @@
           </div>
 
           <div class="group">
-            <div class="group-title">Auf den Takt</div>
+            <div class="group-title">Takt und Tempo</div>
             <div class="hint">SynthiMIX misst für den laufenden und den nächsten Titel das genaue Tempo und wo die Schläge liegen (etwa 1 s je Titel).</div>
-            <div class="row">
-              <span class="lbl">Schläge übereinanderlegen</span>
-              <button class="tog {$appSettings.beatAlignCf ? 'on' : ''}" aria-label="Schläge übereinanderlegen"
-                onclick={() => appSettings.update(s => ({...s, beatAlignCf: !s.beatAlignCf}))}></button>
-            </div>
             <div class="row">
               <span class="lbl">Tempo angleichen</span>
               <button class="tog {$appSettings.tempoMatch !== false ? 'on' : ''}" aria-label="Tempo angleichen"
@@ -774,11 +822,6 @@
                 Der Übergang startet zum festen Zeitpunkt ohne Takt-Ausrichtung.
               {/if}
             </div>
-            <BlendSketch kind="beat" value={$appSettings.beatAlignCf} />
-          </div>
-
-          <div class="group">
-            <div class="group-title">Wie ein DJ</div>
             <div class="row">
               <span class="lbl">Auf Phrasen einrasten</span>
               <button class="tog {$appSettings.phraseAlign !== false ? 'on' : ''}" aria-label="Auf Phrasen einrasten"
@@ -793,19 +836,14 @@
                 onclick={() => appSettings.update(s => ({...s, bassSwap: s.bassSwap === false}))}></button>
             </div>
             <div class="hint">Der neue Titel läuft zuerst ohne Bass mit; in der Mitte des Übergangs wird der Bass über 1–2 Takte weich getauscht — so wummern nie zwei Bassdrums gleichzeitig. Nur wenn der Übergang im Takt läuft; sonst wird wie bisher nur die Lautstärke geblendet.</div>
-            {#if !$appSettings.beatAlignCf}<div class="hint keep warn">Braucht „Schläge übereinanderlegen“ (Auf den Takt).</div>{/if}
+            {#if !$appSettings.beatAlignCf}<div class="hint keep warn">Phrasen und Bass brauchen „Auf den Takt mischen“.</div>{/if}
+            <BlendSketch kind="beat" value={$appSettings.beatAlignCf} />
           </div>
 
           <div class="group">
-            <div class="group-title">DJ-Modus</div>
-            <div class="row">
-              <span class="lbl">Kreative Übergänge</span>
-              <button class="tog {$appSettings.djMode ? 'on' : ''}" aria-label="DJ-Modus"
-                disabled={!$appSettings.beatAlignCf}
-                onclick={() => appSettings.update(s => ({...s, djMode: !s.djMode}))}></button>
-            </div>
-            {#if $appSettings.djMode}
-              <div class="row indent">
+            <div class="group-title">DJ-Effekte</div>
+            {#if $appSettings.djMode && $appSettings.beatAlignCf}
+              <div class="row">
                 <span class="lbl">Wie oft</span>
                 <div class="btn-group">
                   {#each [[0.2, 'Selten'], [0.4, 'Ab und zu'], [0.7, 'Oft'], [1, 'Immer']] as [v, l]}
@@ -816,16 +854,18 @@
               </div>
               {#each [['doubledrop', 'Double Drop'], ['eqmix', 'Langer EQ-Mix (32 Takte)'], ['filter', 'Filter-Übergang'], ['echo', 'Echo-Out'],
                       ['hall', 'Hall-Ausklang'], ['roll', 'Loop-Roll'], ['backspin', 'Backspin']] as [k, l]}
-                <div class="row indent">
+                <div class="row">
                   <span class="lbl">{l}</span>
                   <button class="tog {($appSettings.djTypes ?? {})[k] !== false ? 'on' : ''}" aria-label={l}
                     onclick={() => appSettings.update(s => ({ ...s, djTypes: { ...(s.djTypes ?? {}), [k]: (s.djTypes ?? {})[k] === false } }))}></button>
                 </div>
               {/each}
+            {:else}
+              <div class="hint keep">Erscheinen hier, wenn der DJ-Modus an ist.</div>
             {/if}
             <div class="hint">Nur wenn Tempo und Takt beider Titel passen. Gewählt wird passend zur Situation: Echo-Out, Hall-Ausklang, Backspin oder Loop-Roll, wenn die Tonarten nicht zusammenpassen (dann klingen sie nie gleichzeitig) — Backspin und Loop-Roll kommen nur dann und bei großem Tempo-Unterschied; Double Drop ab und zu, wenn in beiden Titeln ein Drop erkannt ist (die Drops fallen genau zusammen, der Bass wird auf dem Drop getauscht); sonst vor allem der lange EQ-Mix oder Filter. Bei großem Tempo-Unterschied (ab 3 %) immer ein kurzer Schnitt — nie Double Drop oder lange Überblendung. Beim nächsten Titel im Player steht, was kommt — ein Klick darauf wählt eine andere Art.</div>
-            {#if !$appSettings.beatAlignCf}<div class="hint keep warn">Braucht „Schläge übereinanderlegen“ (Auf den Takt).</div>{/if}
           </div>
+          {/if}
 
         <!-- ── DOWNLOAD ────────────────────────────────────────────────── -->
         {:else if tab === 'download'}
@@ -841,12 +881,21 @@
           </div>
 
           <div class="group">
+            <div class="group-title">Aufräumen</div>
+            <div class="row">
+              <span class="lbl">Download-Reste (Titelbilder, abgebrochene Downloads, Rohdateien)</span>
+              <button class="btn btn-sm" onclick={() => { leftovers.set({ step: 'scanning' }); send({ type: 'leftovers_scan' }) }}><i class="ti ti-search"></i> Suchen</button>
+            </div>
+            <div class="hint keep sub">Du siehst zuerst, was gefunden wurde, und entscheidest dann. Neue Downloads räumen von selbst hinter sich auf.</div>
+          </div>
+
+          <div class="group">
             <div class="group-title">Dateiname</div>
             <div class="radio-group vertical">
               {#each [
-                ['title',          'Titel',              '%(title)s'],
-                ['uploader_title', 'Kanal – Titel',      '%(uploader)s – %(title)s'],
-                ['artist_title',   'Künstler – Titel',   '%(artist)s – %(title)s'],
+                ['title',          'Titel',              'Mein Lied.mp3'],
+                ['uploader_title', 'Kanal – Titel',      'Kanalname - Mein Lied.mp3'],
+                ['artist_title',   'Künstler – Titel',   'Künstler - Mein Lied.mp3'],
               ] as [val, label, example]}
                 <button class="radio-opt-v {$dlFilenameFormat === val ? 'active' : ''}"
                         onclick={() => setFilenameFormat(val)}>
@@ -883,24 +932,24 @@
           </div>
 
           <div class="group">
-            <div class="group-title">Lautstärke beim Download normalisieren</div>
+            <div class="group-title">Lautstärke beim Download</div>
 
             <div class="row">
-              <span class="lbl">Loudnorm aktiv</span>
-              <button class="tog {$loudnormOnDl ? 'on' : ''}" aria-label="Loudnorm aktiv"
+              <span class="lbl">Schon beim Laden angleichen</span>
+              <button class="tog {$loudnormOnDl ? 'on' : ''}" aria-label="Lautstärke schon beim Laden angleichen"
                 onclick={() => { loudnormOnDl.update(v => !v); sendLoudnorm() }}></button>
             </div>
-            <div class="hint">Fügt einen ffmpeg loudnorm-Pass zu yt-dlp hinzu (etwas langsamer)</div>
+            <div class="hint">Ändert die Lautstärke fest in der Datei, zum Beispiel für rekordbox (das Laden dauert etwas länger). Für SynthiMIX selbst brauchst du das nicht, hier wird beim Abspielen angeglichen.</div>
 
             {#if $loudnormOnDl}
               <div class="row indent">
-                <span class="lbl">Ziel-LUFS</span>
+                <span class="lbl">Ziel-Lautstärke</span>
                 <input type="range" min="-23" max="-6" step="1" value={$loudnormTarget}
                   oninput={(e) => loudnormTarget.set(+e.target.value)} onchange={sendLoudnorm} />
                 <span class="val">{$loudnormTarget} LUFS</span>
               </div>
               <div class="row indent">
-                <span class="lbl">True Peak</span>
+                <span class="lbl">Höchste Spitze (True Peak)</span>
                 <input type="range" min="-9" max="-0.5" step="0.5" value={$loudnormTp}
                   oninput={(e) => loudnormTp.set(+e.target.value)} onchange={sendLoudnorm} />
                 <span class="val">{$loudnormTp} dBTP</span>
@@ -1215,7 +1264,7 @@
           <div class="group">
             <div class="group-title">Dichte</div>
             <div class="row">
-              <span class="lbl">Bibliothek und Queue</span>
+              <span class="lbl">Bibliothek und Warteschlange</span>
               <div class="btn-group">
                 <button class="btn btn-sm" class:is-active={$density === 'compact'} onclick={() => density.set('compact')}><i class="ti ti-baseline-density-small"></i> Kompakt</button>
                 <button class="btn btn-sm" class:is-active={$density === 'comfortable'} onclick={() => density.set('comfortable')}><i class="ti ti-baseline-density-large"></i> Komfortabel</button>
@@ -1464,7 +1513,7 @@
 
           <div class="group">
             <div class="group-title">Handy-Dienste</div>
-            <p class="hint">Fernbedienung und Musikwünsche laufen über einen kleinen Server im WLAN — kein Internet, keine App. Beide lassen sich einzeln ein- und ausschalten.</p>
+            <p class="hint">Fernbedienung und Musikwünsche laufen über einen kleinen Server im WLAN — kein Internet, keine App. Beide lassen sich einzeln ein- und ausschalten, die Musikwünsche im Reiter „Wünsche“.</p>
             <div class="row">
               <span class="lbl">Beim Start die zuletzt eingeschalteten wieder starten</span>
               <button class="tog {$remoteAutostart ? 'on' : ''}" aria-label="Handy-Dienste beim Start wieder starten"
@@ -1503,6 +1552,18 @@
             <div class="hint">Der Code enthält einen geheimen Schlüssel — nur damit kommt man auf die Fernbedienung. Wer den Link kürzt, landet bei den Musikwünschen (falls eingeschaltet).</div>
           </div>
 
+          <div class="group">
+            <div class="group-title">Funktionen</div>
+            <div class="info-row"><i class="ti ti-player-play"></i> Laufender Titel, Play/Pause, Weiter, Spulen</div>
+            <div class="info-row"><i class="ti ti-volume"></i> Lautstärke und Normalisierung</div>
+            <div class="info-row"><i class="ti ti-list"></i> Warteschlange: umsortieren, als nächstes, jetzt mischen, entfernen</div>
+            <div class="info-row"><i class="ti ti-music"></i> Musikwünsche der Gäste annehmen oder ablehnen</div>
+            <div class="info-row"><i class="ti ti-search"></i> Bibliothek und YouTube durchsuchen, Titel einreihen</div>
+          </div>
+
+        <!-- ── WÜNSCHE ─────────────────────────────────────────────────── -->
+        {:else if tab === 'wishes'}
+
           <div class="group svc-card" class:on={svcWishes}>
             <div class="group-title">Musikwünsche</div>
             <div class="svc-head">
@@ -1532,6 +1593,25 @@
                 </button>
               </div>
             {/if}
+            {#if $remoteStatus?.error}<div class="notice error">{$remoteStatus.error}</div>{/if}
+          </div>
+
+          <div class="group">
+            <div class="group-title">Regeln für Gäste</div>
+            <div class="row">
+              <span class="lbl">Offene Wünsche pro Person</span>
+              <div class="btn-group">
+                {#each [1, 2, 3, 5, 10, 0] as n}
+                  <button class="btn btn-sm" class:is-active={wishLimit === n} aria-pressed={wishLimit === n}
+                          onclick={() => send({ type: 'set_wish_limit', value: n })}>{n === 0 ? 'unbegrenzt' : n}</button>
+                {/each}
+              </div>
+            </div>
+            <div class="hint keep sub">So viele Wünsche kann ein Handy gleichzeitig offen haben. Nimmst du einen an oder lehnst ihn ab, wird wieder ein Platz frei.</div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">Zettel zum Ausdrucken</div>
             <div class="wish-host">
               <label for="wish-host">Adresse im Code</label>
               <div class="wish-host-row">
@@ -1546,16 +1626,18 @@
               </div>
               {#if $remoteStatus?.wish_host_error}<div class="notice error">{$remoteStatus.wish_host_error}</div>{/if}
             </div>
-            <div class="hint">Code vorab drucken: Hier die IP eintragen, die der Laptop am Veranstaltungsort bekommt (im dortigen Router fest vergeben), oder den Link von einem schon gedruckten Code einfügen. Gäste müssen im selben WLAN sein. Ist die Seite aus, sehen sie „ausgeschaltet“.</div>
-          </div>
-
-          <div class="group">
-            <div class="group-title">Funktionen</div>
-            <div class="info-row"><i class="ti ti-player-play"></i> Laufender Titel, Play/Pause, Weiter, Spulen</div>
-            <div class="info-row"><i class="ti ti-volume"></i> Lautstärke und Normalisierung</div>
-            <div class="info-row"><i class="ti ti-list"></i> Warteschlange: umsortieren, als nächstes, jetzt mischen, entfernen</div>
-            <div class="info-row"><i class="ti ti-music"></i> Musikwünsche der Gäste annehmen oder ablehnen</div>
-            <div class="info-row"><i class="ti ti-search"></i> Bibliothek und YouTube durchsuchen, Titel einreihen</div>
+            <div class="wish-host">
+              <label for="wish-wifi">WLAN für Gäste (kommt mit auf das Bild)</label>
+              <div class="wish-host-row">
+                <input id="wish-wifi" class="field field-sm" type="text" spellcheck="false" autocomplete="off"
+                       placeholder="WLAN-Name" value={wifiSsid}
+                       oninput={(e) => setWifi('wishWifiSsid', e.currentTarget.value)} />
+                <input class="field field-sm" type="text" spellcheck="false" autocomplete="off" aria-label="WLAN-Passwort"
+                       placeholder="Passwort" value={wifiPass}
+                       oninput={(e) => setWifi('wishWifiPass', e.currentTarget.value)} />
+              </div>
+            </div>
+            <div class="hint">Code vorab drucken: Hier die IP eintragen, die der Laptop am Veranstaltungsort bekommt (im dortigen Router fest vergeben), oder den Link von einem schon gedruckten Code einfügen. Mit WLAN-Name kommt ein zweiter Code dazu: Gäste scannen erst das WLAN, dann den Musikwunsch. Es muss dasselbe WLAN sein wie das des Laptops, kein Gästenetz. Ist die Seite aus, sehen sie „ausgeschaltet“.</div>
           </div>
 
         <!-- ── INFO ───────────────────────────────────────────────────── -->
@@ -1605,12 +1687,12 @@
               <tbody>
                 <tr><td>Space</td><td>Pause / Weiter</td></tr>
                 <tr><td>← / →</td><td>±5 Sekunden spulen</td></tr>
-                <tr><td>Strg + →</td><td>Nächster Track</td></tr>
-                <tr><td>Strg + ←</td><td>Track-Anfang (nochmals: vorheriger Track)</td></tr>
-                <tr><td>N</td><td>Nächster Track</td></tr>
-                <tr><td>P</td><td>Vorheriger Track</td></tr>
+                <tr><td>Strg + →</td><td>Nächster Titel</td></tr>
+                <tr><td>Strg + ←</td><td>Titelanfang (nochmals: vorheriger Titel)</td></tr>
+                <tr><td>N</td><td>Nächster Titel</td></tr>
+                <tr><td>P</td><td>Vorheriger Titel</td></tr>
                 <tr><td>Entf</td><td>Markierte Queue-Einträge entfernen</td></tr>
-                <tr><td>Strg + A</td><td>Alle markieren (Queue / Bibliothek)</td></tr>
+                <tr><td>Strg + A</td><td>Alle markieren (Warteschlange / Bibliothek)</td></tr>
                 <tr><td>Esc</td><td>Markierung aufheben</td></tr>
               </tbody>
             </table>
@@ -1741,6 +1823,16 @@
   .svc-actions { display: flex; justify-content: flex-end; }
   .opt { font-size: var(--fs-cap); color: var(--c-tx4); margin-left: 4px; }
   .dimmed { opacity: .5; }
+  /* Uebergaenge: aufklappbare Feineinstellungen */
+  .fine-head { display: flex; align-items: center; gap: var(--sp-3); flex-shrink: 0; padding: 10px 12px;
+               border: 1px solid var(--c-br1); border-radius: var(--r-m); background: var(--c-bg2);
+               cursor: pointer; font: inherit; text-align: left; color: inherit; }
+  .fine-head:hover, .fine-head.open { border-color: var(--c-br2); }
+  .fine-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px;
+               font-size: var(--fs-body); font-weight: 600; color: var(--c-tx1); }
+  .fine-sub { font-size: var(--fs-sm); font-weight: 400; color: var(--c-tx3); }
+  .fine-chev { color: var(--c-tx4); transition: transform .15s; flex-shrink: 0; }
+  .fine-head.open .fine-chev { transform: rotate(180deg); }
   .st-ok { color: var(--c-green-tx); font-weight: 600; }
   .st-busy { color: var(--c-accent-tx); }
   .st-muted { color: var(--c-tx4); }
@@ -1775,7 +1867,7 @@
   .radio-opt-v.active { border-color: var(--c-accent); background: var(--c-act-bg); }
   .ro-label { font-size: var(--fs-body); font-weight: 600; color: var(--c-tx1); }
   .radio-opt-v.active .ro-label { color: var(--c-accent-tx); }
-  .ro-example { font-family: Consolas, 'Cascadia Mono', monospace; font-size: var(--fs-sm); color: var(--c-tx3); }
+  .ro-example { font-size: var(--fs-sm); color: var(--c-tx3); }
 
   /* Checkbox mit Text */
   input[type="checkbox"] { width: 16px; height: 16px; }

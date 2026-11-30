@@ -110,6 +110,17 @@
 
       {:else if step === 3}
         <h3>Wie sollen Titel ineinander übergehen?</h3>
+        {#if ($appSettings.cfUnit ?? 'bars') === 'bars'}
+        <div class="field-row">
+          <span class="lbl">Länge in Takten</span>
+          <div class="btn-group">
+            {#each [0, 4, 8, 16, 32] as b}
+              <button class="btn btn-sm" class:is-active={($appSettings.cfBars ?? 16) === b} onclick={() => setApp('cfBars', b)}>{b === 0 ? 'aus' : b}</button>
+            {/each}
+          </div>
+        </div>
+        <p class="hint">16 Takte sind bei 128 BPM etwa 30 Sekunden. Für Schlager und Partys passen oft 4 oder 8 besser.</p>
+        {:else}
         <div class="field-row">
           <span class="lbl">Überblendzeit</span>
           <input type="range" min="0" max="15" step="1" value={$settings.crossfade_s}
@@ -117,6 +128,7 @@
                  onchange={(e) => send({ type: 'set_crossfade', seconds: +e.target.value })} />
           <span class="val">{$settings.crossfade_s === 0 ? 'aus' : $settings.crossfade_s + ' s'}</span>
         </div>
+        {/if}
         <div class="field-row">
           <span class="lbl">Kurve</span>
           <div class="btn-group">

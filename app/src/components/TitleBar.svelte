@@ -85,12 +85,12 @@
   const shortcuts = [
     ['Space',        'Pause / Fortsetzen'],
     ['← / →',       '±5 Sekunden springen'],
-    ['Strg + →',    'Nächster Track'],
-    ['Strg + ←',    'Track-Anfang / Vorheriger'],
-    ['N',            'Nächster Track'],
-    ['P',            'Vorheriger Track'],
-    ['Entf',         'Markierte Queue-Einträge entfernen'],
-    ['Strg + A',     'Alle auswählen (Queue / Bibliothek)'],
+    ['Strg + →',    'Nächster Titel'],
+    ['Strg + ←',    'Titelanfang / vorheriger Titel'],
+    ['N',            'Nächster Titel'],
+    ['P',            'Vorheriger Titel'],
+    ['Entf',         'Markierte Titel aus der Warteschlange entfernen'],
+    ['Strg + A',     'Alle auswählen (Warteschlange / Bibliothek)'],
     ['Shift + Klick','Bereich auswählen'],
     ['Escape',       'Auswahl aufheben'],
     ['F11',          'Vollbild umschalten'],
@@ -161,11 +161,11 @@
     <div class="pop-wrap">
       <button class="btn btn-icon btn-sm" class:is-active={logOpen}
               onclick={() => { logOpen = !logOpen; notesOpen = false }}
-              title="Backend-Log" aria-label="Backend-Log"><i class="ti ti-terminal-2"></i></button>
+              title="Protokoll (für die Fehlersuche)" aria-label="Protokoll"><i class="ti ti-terminal-2"></i></button>
       {#if logOpen}
         <div class="pop log-panel">
           <div class="pop-hdr">
-            <span class="eyebrow">Backend-Log</span>
+            <span class="eyebrow">Protokoll</span>
             <input class="pop-input" bind:value={logFilter} placeholder="Filter&#8230;" aria-label="Log filtern" />
             <label class="pop-check">
               <input type="checkbox" bind:checked={autoRefresh} />
@@ -206,13 +206,13 @@
             title={isDark ? 'Helles Theme' : 'Dunkles Theme'} aria-label="Theme umschalten">
       <i class="ti {isDark ? 'ti-sun' : 'ti-moon'}"></i>
     </button>
-    <button class="btn btn-icon btn-sm has-badge" onclick={() => wishesOpen.update(v => !v)}
+    <button class="btn btn-sm tb-txt has-badge" onclick={() => wishesOpen.update(v => !v)}
             title="Musikw&#252;nsche der G&#228;ste" aria-label="Musikwünsche">
-      <i class="ti ti-music"></i>{#if offeneWuensche}<span class="badge">{offeneWuensche}</span>{/if}
+      <i class="ti ti-music"></i><span class="tb-lbl">Wünsche</span>{#if offeneWuensche}<span class="badge">{offeneWuensche}</span>{/if}
     </button>
-    <button class="btn btn-icon btn-sm has-badge" onclick={() => updTab ? openSettings(updTab) : settingsOpen.set(true)}
+    <button class="btn btn-sm tb-txt has-badge" onclick={() => updTab ? openSettings(updTab) : settingsOpen.set(true)}
             title={updTitle ? 'Einstellungen · ' + updTitle : 'Einstellungen'} aria-label="Einstellungen">
-      <i class="ti ti-settings"></i>{#if updTab}<span class="dot"></span>{/if}
+      <i class="ti ti-settings"></i><span class="tb-lbl">Einstellungen</span>{#if updTab}<span class="dot"></span>{/if}
     </button>
   </div>
   <div class="controls" role="toolbar">
@@ -290,6 +290,10 @@
   .tb-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; -webkit-app-region: no-drag; }
   .tb-sep { width: 1px; height: 18px; background: var(--c-br2); margin: 0 var(--sp-1); }
 
+  /* Die zwei wichtigsten Knoepfe mit Beschriftung, in schmalen Fenstern nur das Symbol */
+  .tb-txt { background: transparent; border-color: transparent; padding: 0 8px; gap: 6px; }
+  .tb-txt:hover { background: var(--c-hover); border-color: transparent; }
+  @media (max-width: 1000px) { .tb-lbl { display: none } }
   /* Zaehler und Hinweis-Punkt an Icon-Knoepfen */
   .has-badge { position: relative; }
   .badge {

@@ -7,6 +7,7 @@ Code-Pfad, ohne Netz und ohne YouTube.
 """
 import sys
 import textwrap
+from unittest import mock
 
 from tests.support import BackendTest, main
 
@@ -163,6 +164,40 @@ class RunDownloadTest(BackendTest):
         h = self._header(url)
         self.assertEqual(h["status"], "error")
         self.assertIn("Video unavailable", h["error_msg"])
+
+    def _ordner_fehlt(self):
+        """Download-Ordner auf einem Laufwerk, das es hier nicht gibt."""
+        main._state["download_dir"] = "M:\\"
+        fehler = FileNotFoundError(2, "Das System kann den angegebenen Pfad nicht finden", "M:\\")
+        return mock.patch.object(main.download.os, "makedirs", side_effect=fehler)
+
+    def test_fehlender_download_ordner_wird_erklaert(self):
+        url = "https://www.youtube.com/watch?v=ok"
+        with self._ordner_fehlt():
+            self.assertIsNone(self.run_async(main.run_download(url)))
+        h = self._header(url)
+        self.assertEqual(h["status"], "error")
+        self.assertIn("Download-Ordner M:\\ gibt es an diesem PC nicht", h["error_msg"])
+        self.assertIn("Einstellungen → Download", h["error_msg"])
+
+    def test_fehlender_download_ordner_steht_im_wunsch(self):
+        w = {"id": 1, "url": "https://www.youtube.com/watch?v=ok", "title": "Wunsch", "status": "neu"}
+        main._state["wishes"] = [w]
+        with self._ordner_fehlt():
+            self.run_async(main._process_wish(w))
+        self.assertEqual(w["status"], "fehler")
+        self.assertIn("gibt es an diesem PC nicht", w["error"])
+        self.assertNotIn("WinError", w["error"])
+        self.assertTrue(w["error"].endswith("einen anderen wählen"))
+
+    def test_fehlender_download_ordner_beim_verfolgen_ohne_eintrag(self):
+        with self._ordner_fehlt(), self.assertRaises(FileNotFoundError):
+            self.run_async(main.run_download("https://www.youtube.com/playlist?list=PL1", follow={}))
+        self.assertEqual(main._state["downloads"], [])
+
+    def test_gesperrter_download_ordner(self):
+        text = main.download._dl_folder_error(str(self.tmp), PermissionError(13, "Zugriff verweigert"))
+        self.assertIn("lässt sich nicht benutzen", text)
 
     def test_erfolg_landet_in_der_bibliothek(self):
         # Einzeldownloads liefen frueher nie durch _auto_add_to_library
