@@ -17,11 +17,12 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
 from synthimix.core import _state, clients
-from synthimix import automix, backup, beatgrid, channels, core, diagnose, download, keys, library, media, net, quality, relocate, remote, search, setlist, store, tags, tools
+from synthimix import automix, backup, beatgrid, channels, core, diagnose, download, keys, leftovers, library, media, net, quality, relocate, remote, search, setlist, store, tags, tools
 
 # ── app ──────────────────────────────────────────────────────────────────────
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    core.main_loop = asyncio.get_running_loop()
     # Gesicherte Abrufe: eigene Zertifikatsliste + Nachladen ueber Windows (synthimix/net.py)
     net.install()
     # Liegt eine Sicherung zum Wiederherstellen bereit? Vor dem Laden einspielen
@@ -50,6 +51,7 @@ async def lifespan(application: FastAPI):
     core.spawn(quality._quality_scan_loop())
     core.spawn(media._loud_main_loop())
     core.spawn(media._bpm_fix_loop())
+    core.spawn(media._wf_ahead_loop())
     core.spawn(download._temp_cleanup_loop())
     core.spawn(download._follow_startup())
     core.spawn(library._fileid_scan_task())
@@ -117,6 +119,7 @@ async def _send_download_tree(ws: WebSocket):
 async def _send_waveform(ws: WebSocket, kind: str, path: str):
     """waveform / waveform_next / waveform_third (Titel nach dem naechsten:
     gleitet waehrend des Uebergangs mit hoch)."""
+    media._wf_wanted[kind] = path
     data = await media.compute_waveform(path) if path else []
     try:
         await ws.send_text(json.dumps({"type": kind, "path": path, "data": data}))
@@ -331,8 +334,10 @@ async def handle_message(ws: WebSocket, msg: dict):
                 "bitrate_kbps": (td or {}).get("bitrate_kbps", 0),
                 "played":       False,
             }
-            if msg.get("as_next") and _state.get("current_idx", -1) >= 0:
-                _state["queue"].insert(_state["current_idx"] + 1, entry)
+            if msg.get("as_next"):
+                pos = remote.wish_next_pos()
+                entry["wish_next"] = True
+                _state["queue"].insert(pos, entry)
             else:
                 _state["queue"].append(entry)
             store.save_queue()
@@ -909,12 +914,14 @@ async def handle_message(ws: WebSocket, msg: dict):
                 _state["current_idx"] = ci - 1
             elif real_to <= ci < from_i:
                 _state["current_idx"] = ci + 1
+            remote.wish_moved(real_to)
             store.save_queue()
             await core.push_queue()  # carries current_idx — no push_player needed
 
     elif t == "queue_shuffle":
         q  = _state["queue"]
         ci = _state["current_idx"]
+        remote.wish_forget_order(q)
         if len(q) > 1:
             if 0 <= ci < len(q):
                 cur = q.pop(ci)
@@ -938,6 +945,7 @@ async def handle_message(ws: WebSocket, msg: dict):
             # Stelle steht; der Zeiger zeigte dann auf etwas anderes.
             cur_path = q[ci]["path"] if 0 <= ci < len(q) else None
             tracks = [q[i] for i in valid]
+            remote.wish_forget_order(tracks)
             random.shuffle(tracks)
             for i, idx in enumerate(valid):
                 q[idx] = tracks[i]
@@ -950,6 +958,7 @@ async def handle_message(ws: WebSocket, msg: dict):
     elif t == "queue_mark_unplayed":
         for item in _state["queue"]:
             item["played"] = False
+        remote.wish_forget_order(_state["queue"])
         store.save_queue()
         await core.push_queue()
 
@@ -1022,6 +1031,7 @@ async def handle_message(ws: WebSocket, msg: dict):
         boosts: set[int] = set()
         if len(future) > 1:
             idxs, items = zip(*future)
+            remote.wish_forget_order(items)
             infos = [info(qt) for qt in items]
             back = {id(x): qt for x, qt in zip(infos, items)}
             start = info(q[start_i]) if 0 <= start_i < len(q) else None
@@ -1049,6 +1059,7 @@ async def handle_message(ws: WebSocket, msg: dict):
         if len(future) > 1:
             idxs, tracks = zip(*future)
             shuffled = list(tracks)
+            remote.wish_forget_order(shuffled)
             random.shuffle(shuffled)
             for i, qt in zip(idxs, shuffled):
                 q[i] = qt
@@ -1421,6 +1432,12 @@ async def handle_message(ws: WebSocket, msg: dict):
         store.save_settings()
         await core.broadcast(remote._remote_status_msg())
 
+    elif t == "set_wish_limit":
+        # Offene Wuensche je Geraet, 0 = unbegrenzt
+        _state["wish_limit"] = remote.clean_wish_limit(msg.get("value"))
+        store.save_settings()
+        await core.broadcast(remote._remote_status_msg())
+
     elif t == "set_ytdlp_autoupdate":
         _state["ytdlp_autoupdate"] = bool(msg.get("value", True))
         store.save_settings()
@@ -1499,6 +1516,12 @@ async def handle_message(ws: WebSocket, msg: dict):
             # die Playlists wohnen im Download-Ordner und ziehen mit
             library.sync_playlists_dir()
             await core.broadcast({"type": "playlists", "items": library._get_playlists()})
+
+    elif t == "leftovers_scan":
+        core.spawn(leftovers.send_scan(ws))
+
+    elif t == "leftovers_clean":
+        core.spawn(leftovers.send_apply(ws, msg.get("groups")))
 
     elif t == "set_playlist_folder":
         _state["playlist_folder_enabled"] = bool(msg.get("enabled", True))

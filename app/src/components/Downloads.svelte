@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from './EmptyState.svelte'
   import { untrack } from 'svelte'
   import { startFileDrag } from '../lib/fileDrag.js'
   import { downloads, searchResults, send, openSettings, videoCheckPending, followed, followedChannels } from '../stores/ws.js'
@@ -270,7 +271,8 @@
   </div>
   <div class="list">
     {#if groups.length === 0 && !searching && !$searchResults}
-      <div class="empty">Link einfügen zum Herunterladen · Songname eingeben zum Suchen</div>
+      <EmptyState icon="ti-download" title="Noch keine Downloads"
+                  text="Oben einen Link von YouTube, Spotify oder SoundCloud einfügen. Oder einen Songnamen eingeben und suchen." />
     {:else}
       {#each groups as g (g.session_id)}
         {@const s      = g.hdr}
@@ -327,7 +329,7 @@
                 <button class="btn btn-sm btn-danger" onclick={() => stopSession(g.session_id)}><i class="ti ti-player-stop"></i> Stopp</button>
               {:else if !active && s.path}
                 <button class="btn btn-sm" onclick={() => insertNext(s)} title="Als nächsten Titel einreihen"><i class="ti ti-player-track-next"></i> Nächster</button>
-                <button class="btn btn-sm" onclick={() => addToQueue(s)} title="Ans Ende der Queue"><i class="ti ti-playlist-add"></i> Queue</button>
+                <button class="btn btn-sm" onclick={() => addToQueue(s)} title="Ans Ende der Warteschlange"><i class="ti ti-playlist-add"></i> Einreihen</button>
                 <button class="btn btn-icon btn-sm" onclick={() => openInExplorer(s)}
                         title="Im Explorer zeigen" aria-label="Im Explorer zeigen"><i class="ti ti-folder"></i></button>
               {/if}
@@ -372,7 +374,7 @@
                     <i class="ti ti-check track-done" aria-label="Fertig"></i>
                     <div class="track-acts">
                       <button class="btn btn-icon btn-sm" onclick={(e) => { e.stopPropagation(); insertNext(dl) }} title="Als nächsten einreihen" aria-label="Als nächsten einreihen"><i class="ti ti-player-track-next"></i></button>
-                      <button class="btn btn-icon btn-sm" onclick={(e) => { e.stopPropagation(); addToQueue(dl) }} title="Ans Ende der Queue" aria-label="Ans Ende der Queue"><i class="ti ti-playlist-add"></i></button>
+                      <button class="btn btn-icon btn-sm" onclick={(e) => { e.stopPropagation(); addToQueue(dl) }} title="Ans Ende der Warteschlange" aria-label="Ans Ende der Warteschlange"><i class="ti ti-playlist-add"></i></button>
                       <button class="btn btn-icon btn-sm" onclick={(e) => { e.stopPropagation(); openInExplorer(dl) }}
                               title="Im Explorer zeigen" aria-label="Im Explorer zeigen"><i class="ti ti-folder"></i></button>
                     </div>

@@ -7,6 +7,8 @@
   import WishToast from './components/WishToast.svelte'
   import QualityBatchDialog from './components/QualityBatchDialog.svelte'
   import RelocateDialog from './components/RelocateDialog.svelte'
+  import LeftoversDialog from './components/LeftoversDialog.svelte'
+  import ConfirmDialog from './components/ConfirmDialog.svelte'
 
   // Einrichtung beim ersten Start: nach dem Verbinden kurz warten, bis
   // Bibliothek und Ordner da sind — wer schon Musik hat, sieht ihn nicht
@@ -218,6 +220,8 @@
   <BackendNotice />
   <QualityBatchDialog />
   <RelocateDialog />
+  <LeftoversDialog />
+  <ConfirmDialog />
 </div>
 
 <style>

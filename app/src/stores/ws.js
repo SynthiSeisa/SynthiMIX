@@ -50,6 +50,13 @@ export const diagnoseResult        = writable(null)
 // Sicherung/Wiederherstellung (Einstellungen → System): null oder
 // { step: 'busy' | 'done' | 'ask' | 'restarting' | 'error', … }
 export const backupState           = writable(null)
+export const leftovers             = writable(null)   // Download-Reste: null | { step: scanning|found|cleaning|done|error, … }
+// Rueckfrage im Stil der App (ConfirmDialog): liefert true/false
+export const confirmState          = writable(null)
+export function askConfirm(opts) {
+  get(confirmState)?.resolve(false)
+  return new Promise(resolve => confirmState.set({ ...opts, resolve }))
+}
 /** Einstellungen der Oberflaeche (localStorage) fuer die Sicherung */
 export function dumpUi() {
   const out = {}
@@ -165,6 +172,7 @@ export function importPlaylistFile(path) {
 export const undoAction = writable(null)
 let _noteTimer = null, _undoTimer = null
 let _wishWarned = ''
+const _trashWarned = new Set()      // Laufwerke, fuer die schon gewarnt wurde
 export function notify(text, { undo = null, ms = 7000 } = {}) {
   scanStatus.set(text)
   clearTimeout(_noteTimer); clearTimeout(_undoTimer)
@@ -354,6 +362,7 @@ function connect() {
       case 'waveform_next':   if (_wfWant.waveform_next === undefined || msg.path === _wfWant.waveform_next) waveformNext.set(msg.data ?? []); break
       case 'waveform_third':  if (_wfWant.waveform_third === undefined || msg.path === _wfWant.waveform_third) waveformThird.set({ path: msg.path ?? '', data: msg.data ?? [] }); break
       case 'harmonic_result': harmonicResult.set({ ...msg, at: Date.now() }); break
+      case 'leftovers':     if (get(leftovers)) leftovers.set(msg); break
       case 'backup_done':   backupState.set(msg.ok ? { step: 'done', path: msg.path, tracks: msg.tracks, playlists: msg.playlists } : { step: 'error', error: msg.error }); break
       case 'backup_info':   backupState.set(msg.ok ? { step: 'ask', info: msg } : { step: 'error', error: msg.error }); break
       case 'backup_staged':
@@ -500,6 +509,18 @@ function connect() {
         break
       case 'scan_recursive':     scanRecursive.set(msg.enabled); break
       case 'auto_remove_played': autoRemovePlayed.set(msg.enabled); break
+      case 'trash_warning': {
+        // Beim ersten Mal je Laufwerk als Fenster, danach unten in der Leiste
+        const was = msg.count === 1 ? `„${msg.names[0]}“ wurde` : `${msg.count} Dateien wurden`
+        if (_trashWarned.has(msg.drive)) notify(`Achtung: ${was} endgültig gelöscht (nicht im Papierkorb).`, { ms: 15000 })
+        else {
+          _trashWarned.add(msg.drive)
+          askConfirm({ info: true, ok: 'Verstanden', title: `${was} endgültig gelöscht`,
+            text: `Windows hat ${msg.count === 1 ? 'die Datei' : 'sie'} nicht in den Papierkorb gelegt. Laufwerk ${msg.drive} hat vermutlich keinen (z. B. USB-Stick oder Netzlaufwerk).\n\n` +
+                  msg.names.join('\n') + (msg.count > msg.names.length ? `\n… und ${msg.count - msg.names.length} weitere` : '') })
+        }
+        break
+      }
       case 'logs': backendLogs.set(msg.lines ?? []); break
       case 'notes': notes.set(msg.text ?? ''); break
       case 'favorites': favorites.set(msg.items ?? []); break

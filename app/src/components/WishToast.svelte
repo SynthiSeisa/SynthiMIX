@@ -5,7 +5,7 @@
   import { wishes, wishesOpen, wishesLoaded, send } from '../stores/ws.js'
 
   let seen = null                 // bekannte Wuensche: ID -> Anzahl (beim ersten Laden alle)
-  let shown = $state([])          // IDs mit offener Leiste, neueste zuletzt
+  let shown = $state([])          // IDs mit offener Leiste, älteste zuerst
 
   $effect(() => {
     const list = $wishes
@@ -20,15 +20,18 @@
     seen = counts
     // Erledigte Wuensche (angenommen/abgelehnt) verschwinden aus der Leiste
     const keep = shown.filter(id => ids.has(id))
-    if (fresh.length || keep.length !== shown.length) shown = [...keep.filter(id => !fresh.includes(id)), ...fresh]
+    if (fresh.length || keep.length !== shown.length) shown = [...keep, ...fresh.filter(id => !keep.includes(id))]
   })
 
-  const current = $derived(shown.length ? $wishes.find(w => w.id === shown.at(-1)) : null)
+  // Der älteste Wunsch zuerst — sonst nimmt man den letzten als Ersten an.
+  // Fehlgeschlagene halten die anderen nicht auf.
+  const open    = $derived(shown.map(id => $wishes.find(w => w.id === id)).filter(Boolean))
+  const current = $derived(open.find(w => w.status !== 'fehler') ?? open[0] ?? null)
   const more    = $derived(Math.max(0, shown.length - 1))
 
   const STATUS = { neu: 'wird gleich geladen', laedt: 'wird geladen…', analysiert: 'wird analysiert…', bereit: 'bereit', fehler: 'konnte nicht geladen werden' }
 
-  function dismiss() { shown = shown.slice(0, -1) }
+  function dismiss() { const id = current?.id; shown = shown.filter(x => x !== id) }
   function accept(next) { send({ type: 'wish_accept', id: current.id, as_next: next }); dismiss() }
   function openAll() { wishesOpen.set(true); shown = [] }
 </script>
@@ -50,7 +53,7 @@
       <div class="wt-btns">
         {#if current.status === 'bereit'}
           <button class="btn btn-sm btn-primary" onclick={() => accept(true)}><i class="ti ti-player-track-next"></i> Als Nächster</button>
-          <button class="btn btn-sm" onclick={() => accept(false)}><i class="ti ti-playlist-add"></i> In Queue</button>
+          <button class="btn btn-sm" onclick={() => accept(false)}><i class="ti ti-playlist-add"></i> Einreihen</button>
         {/if}
         <button class="btn btn-sm btn-ghost" onclick={openAll}>Ansehen</button>
       </div>

@@ -606,8 +606,9 @@ function ytDone(m){
 /* ── Wuensche ───────────────────────────────────────────────────────────── */
 var WL={neu:'wartet',laedt:'l&#228;dt&#8230;',analysiert:'wird analysiert&#8230;',bereit:'bereit',fehler:'Fehler'}
 function renderWishes(){
-  var w=(st.wishes||[]).slice(),rang={bereit:0,analysiert:1,laedt:2,neu:3,fehler:4}
-  w.sort(function(a,b){return(rang[a.status]||9)-(rang[b.status]||9)||(b.count||1)-(a.count||1)})
+  /* Aelteste zuerst (so kommen sie an), Fehlgeschlagene ans Ende */
+  var w=(st.wishes||[]).slice()
+  w.sort(function(a,b){return(a.status==='fehler')-(b.status==='fehler')})
   document.getElementById('wc').textContent=w.length
   document.getElementById('wl').innerHTML=w.length?'<div class="list">'+w.map(function(x){
     var s=(WL[x.status]||esc(x.status))+((x.count||1)>1?' &middot; '+x.count+'&#215; gew&#252;nscht':'')

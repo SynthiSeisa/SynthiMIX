@@ -10,7 +10,7 @@ from fastapi import WebSocket
 from pathlib import Path
 from typing import Any
 from .core import _NO_WINDOW, _state
-from . import channels, core, library, media, search, spotify, store, tools
+from . import channels, core, leftovers, library, media, search, spotify, store, tools
 
 _dl_procs: dict[int, Any] = {}  # session_id → asyncio.Process oder Liste davon (Playlist parallel)
 _DL_PARALLEL = 3                  # gleichzeitige yt-dlp-Prozesse bei Playlists (Standard, einstellbar 1-6)
@@ -182,7 +182,10 @@ def _ytdlp_cmd(url: str, fmt_id: str, out_dir: str, playlist_folder: str | None 
     if core.FFMPEG_DIR:
         cmd += ["--ffmpeg-location", core.FFMPEG_DIR]
 
-    cmd += ["--embed-thumbnail", "--convert-thumbnails", "jpg"]
+    # WAV: yt-dlp kann dort kein Titelbild einbetten, brach ab und liess das
+    # Bild liegen. Deshalb nur laden — eingebettet wird es danach (leftovers.py).
+    cmd += ["--write-thumbnail" if audio_fmt == "wav" else "--embed-thumbnail", "--convert-thumbnails", "jpg",
+            "-o", "pl_thumbnail:"]
     cmd += ["--embed-metadata",
             "--parse-metadata", "%(uploader)s:%(meta_comment)s"]
 
@@ -384,6 +387,14 @@ def _dl_failed(url: str, label: str, text: str):
         "id": _dl_counter, "session": _dl_counter, "session_label": label, "title": label, "url": url,
         "path": None, "track_n": 0, "track_total": 0, "progress": 0,
         "status": "error", "status_text": text, "error_msg": text})
+
+def _dl_folder_error(folder: str, e: OSError) -> str:
+    """Download-Ordner nicht nutzbar → Meldung, mit der man etwas anfangen kann.
+    (Sportplatz 11/2026: im Wunsch stand nur "[WinError 3] … 'M:\\\\'".)"""
+    drive = os.path.splitdrive(folder)[0]
+    weg = isinstance(e, FileNotFoundError) or (drive and not os.path.exists(drive + os.sep))
+    was = "gibt es an diesem PC nicht" if weg else "lässt sich nicht benutzen"
+    return f"Download-Ordner {folder} {was} – unter Einstellungen → Download einen anderen wählen"
 
 _SPOTIFY_UNREADABLE = "Spotify-Link nicht lesbar (privat, gelöscht oder kein Netz)"
 
@@ -699,8 +710,8 @@ def _temp_leftovers(folder: str, min_age: float = 3600) -> list[str]:
     out, now = [], time.time()
     for root, _, files in os.walk(folder):
         for f in files:
-            if core.is_temp_audio(f):
-                p = os.path.join(root, f)
+            p = os.path.join(root, f)
+            if leftovers.is_unfinished(p):
                 try:
                     if now - os.path.getmtime(p) >= min_age:
                         out.append(p)
@@ -720,7 +731,7 @@ async def _temp_cleanup_loop():
                 loop = asyncio.get_running_loop()
                 old = await loop.run_in_executor(None, _temp_leftovers, folder)
                 if old and not _dl_procs:
-                    left = await loop.run_in_executor(None, library._move_many_to_trash, old)
+                    left = await loop.run_in_executor(None, library._move_many_to_trash, old, True)
                     print(f"[download] {len(old) - len(left)} liegengebliebene Zwischendatei(en) in den Papierkorb", flush=True)
         except Exception as e:
             print(f"[download] Aufraeumen: {e}", flush=True)
@@ -786,7 +797,16 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
     retry: von Hand nochmal — auch als geloescht gemerkte Titel versuchen."""
     global _dl_counter
     out_dir = _state.get("download_dir", str(core.BASE_DIR / "Downloads"))
-    os.makedirs(out_dir, exist_ok=True)
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError as e:
+        text = _dl_folder_error(out_dir, e)
+        print(f"[download] {text} ({e})", flush=True)
+        if follow is not None:
+            raise                 # automatische Pruefung: nicht je Playlist einen Fehler in die Liste
+        _dl_failed(url, label or url[:60] or "Erneut laden", text)
+        await core.push_downloads(force=True)
+        return None
 
     # ── session label + playlist folder name ─────────────────────────────────
     playlist_folder: str | None = None
@@ -952,6 +972,7 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
     if _audited_entries is not None:
         track_total = len(_audited_entries)
         hdr["track_total"] = track_total
+        song_ext = "." + _FMT_MAP.get(fmt_id, ("mp3", "0"))[0]
         state = {"done": 0, "final": None, "failed": [], "new": []}
         _dl_procs[session_id] = []
 
@@ -960,7 +981,8 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
                 return
             item["_fin"] = True
             path = item.get("path")
-            ok = ok and bool(path) and os.path.exists(path)
+            # Eine liegengebliebene Rohdatei (.webm) ist kein fertiger Titel
+            ok = ok and bool(path) and os.path.exists(path) and (skipped or path.lower().endswith(song_ext))
             _done(item, ok=ok, skipped=skipped)
             item["url"] = item.get("url") or entry.get("url", "")
             if ok and entry.get("_orig"):
@@ -1214,6 +1236,7 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
                 env=env, creationflags=_NO_WINDOW)
             _dl_procs[session_id].append(ep)
             cur_item, cur_entry, last_pct = None, None, -1.0
+            rest = leftovers.Tracker(song_ext[1:], out_dir)
             try:
                 async for raw in ep.stdout:
                     if hdr not in _state["downloads"]:
@@ -1222,6 +1245,7 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
                     line = raw.decode('utf-8', errors='replace').strip()
                     if not line:
                         continue
+                    rest.line(line)
                     try:
                         if "Extracting URL:" in line:
                             e = by_id.get(_vid(line))
@@ -1252,7 +1276,9 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
                         elif "has already been downloaded" in line:
                             fname = line.split("] ", 1)[-1].split(" has")[0].strip()
                             cur_item["title"] = Path(fname).stem[:80]; cur_item["path"] = fname
-                            await _finish(cur_item, cur_entry, ok=True, skipped=True)
+                            # Nur die Rohdatei war schon da: yt-dlp wandelt sie noch um
+                            if fname.lower().endswith(song_ext):
+                                await _finish(cur_item, cur_entry, ok=True, skipped=True)
                         elif line.startswith("ERROR"):
                             cur_item["error_msg"] = line[:200]
                         elif "[download]" in line and "%" in line:
@@ -1269,6 +1295,9 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
             finally:
                 try: listfile.unlink()
                 except Exception: pass
+                try: await asyncio.wait_for(ep.wait(), 5)
+                except Exception: pass
+                await rest.finish()
 
         par = max(1, min(6, int(_state.get("dl_parallel", _DL_PARALLEL) or _DL_PARALLEL)))
         batches = [b for b in (todo[i::par] for i in range(par)) if b]
@@ -1393,6 +1422,8 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
         await core.push_downloads(force=True)
         return state["final"]
 
+    song_ext = "." + _FMT_MAP.get(fmt_id, ("mp3", "0"))[0]
+    rest = leftovers.Tracker(song_ext[1:], out_dir)
     try:
         _env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
         proc = await asyncio.create_subprocess_exec(
@@ -1410,6 +1441,7 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
                 line = raw.decode('utf-8', errors='replace').strip()
                 if not line:
                     continue
+                rest.line(line)
 
                 # ── [download] Downloading playlist: Name ────────────────────
                 if line.startswith("[download] Downloading playlist:"):
@@ -1437,7 +1469,7 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
                     hdr["status_text"] = f"{track_n} / {track_total}"
                     hdr["progress"]    = round((track_n - 1) / track_total * 100) if track_total else 0
 
-                    cur      = _new_track(f"Track {track_n}")
+                    cur      = _new_track(f"Titel {track_n}")
                     last_pct = -1.0
                     await core.push_downloads(force=True)
 
@@ -1446,6 +1478,8 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
                     fname        = line.split("] ", 1)[-1].split(" has")[0].strip()
                     cur["title"] = Path(fname).stem[:80]
                     cur["path"]  = fname
+                    if not fname.lower().endswith(song_ext):
+                        continue          # nur die Rohdatei war schon da, umgewandelt wird noch
                     _done(cur, skipped=True)
                     done_n = sum(1 for d in _state["downloads"]
                                  if d["session"] == session_id
@@ -1507,6 +1541,7 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
                 pass
 
         await proc.wait()
+        await rest.finish()
 
         # Erfolg heisst: es ist wirklich eine Datei entstanden. yt-dlp beendet
         # sich wegen --ignore-errors auch dann mit Code 1, wenn gar nichts
@@ -1514,7 +1549,7 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
         # Downloads als "Fertig" in der Liste standen.
         def _has_file(it: dict) -> bool:
             fp = it.get("path")
-            return bool(fp) and os.path.exists(fp)
+            return bool(fp) and os.path.exists(fp) and library._is_audio_file(fp)
 
         ok = any(_has_file(d) for d in _state["downloads"]
                  if d.get("session") == session_id)
@@ -1528,8 +1563,8 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
         hdr["status"]      = "done" if ok else "error"
         partial = ok and proc.returncode != 0
         if ok and track_total:
-            hdr["status_text"] = (f"✓ {track_total} Tracks · einige übersprungen"
-                                  if partial else f"✓ {track_total} Tracks")
+            hdr["status_text"] = (f"✓ {track_total} Titel · einige übersprungen"
+                                  if partial else f"✓ {track_total} Titel")
         elif ok:
             hdr["status_text"] = "✓ Fertig"
         else:

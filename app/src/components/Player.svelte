@@ -449,7 +449,10 @@
   function lufsOf(t) {
     if (!t) return -99
     const m = untrack(() => mainByPath).get(t.path)
-    return m ?? t.lufs ?? -99
+    if (m != null) return m
+    // Noch kein Hauptteil-Wert (frisch geladen): der liegt im Mittel 1,1 dB
+    // ueber dem ganzen Titel (4880 Titel, 11/2026) — sonst spielte er lauter
+    return t.lufs > -90 ? t.lufs + 1.1 : -99
   }
 
   // Pegel einer Stelle der Waveform (Energie-Mittel, dB) und des Hauptteils
@@ -1782,9 +1785,9 @@
               <span class="m-num" title="Lautstärke-Angleichung aus (Einstellungen → Wiedergabe)">{lufsOf($nowPlaying).toFixed(1)} LUFS</span>
             {/if}
           {:else if $appSettings.playerShowLufs && $appSettings.normalizeVolume && $nowPlaying}
-            <span class="lufs-warn" title="Keine Lautstärkemessung — Normalisierung nicht aktiv für diesen Track">kein LUFS-Wert</span>
+            <span class="lufs-warn" title="Keine Lautstärkemessung — Normalisierung nicht aktiv für diesen Titel">kein LUFS-Wert</span>
           {/if}
-          {#if bassSwapOn}<span class="swap-badge" title="Übergang im Takt: Bass wird weich getauscht (Einstellungen → Blend)"><i class="ti ti-arrows-exchange" aria-hidden="true"></i> Bass</span>{/if}
+          {#if bassSwapOn}<span class="swap-badge" title="Übergang im Takt: Bass wird weich getauscht (Einstellungen → Übergänge)"><i class="ti ti-arrows-exchange" aria-hidden="true"></i> Bass</span>{/if}
           <span class="time"><b>{fmt(posMs)}</b> / {fmt(durMs)}</span>
         </span>
       </div>
@@ -1811,7 +1814,7 @@
               {/if}
               {#if nextBpm}
                 <span class="next-bpm" class:far={nextTempo && !nextTempo.ok}
-                      title={!nextTempo ? 'Tempo des nächsten Titels' : nextTempo.ok ? `Tempo wird im Übergang angeglichen (${nextTempo.pct} %)` : `Mehr als ${nextTempo.lim} % Tempo-Unterschied — der Übergang wird nur geblendet (Einstellungen → Blend)`}>{Math.round(nextBpm)} BPM</span>
+                      title={!nextTempo ? 'Tempo des nächsten Titels' : nextTempo.ok ? `Tempo wird im Übergang angeglichen (${nextTempo.pct} %)` : `Mehr als ${nextTempo.lim} % Tempo-Unterschied — der Übergang wird nur geblendet (Einstellungen → Übergänge)`}>{Math.round(nextBpm)} BPM</span>
               {/if}
               {#if $appSettings.djMode && djPlan && blendP === 0}
                 <span class="dj-wrap">

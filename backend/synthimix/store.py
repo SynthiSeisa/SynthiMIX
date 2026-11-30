@@ -7,7 +7,7 @@ import shutil
 import time
 from pathlib import Path
 from .core import _state
-from . import core, keys, media
+from . import core, keys, media, remote
 
 # ── persistence ──────────────────────────────────────────────────────────────
 def _load_json(path: Path, default):
@@ -333,6 +333,7 @@ def load_settings():
     _state["followed_channels"]       = [c for c in (raw.get("followed_channels") or []) if isinstance(c, dict) and c.get("url")]
     _state["remote_key"]              = str(raw.get("remote_key", ""))
     _state["wish_host"]               = str(raw.get("wish_host", ""))
+    _state["wish_limit"]              = remote.clean_wish_limit(raw.get("wish_limit"))
     _state["ytdlp_autoupdate"]        = bool(raw.get("ytdlp_autoupdate", True))
     _state["ytdlp_last_check"]        = int(raw.get("ytdlp_last_check", 0))
     _state["ffmpeg_last_check"]       = int(raw.get("ffmpeg_last_check", 0))
@@ -407,6 +408,7 @@ def save_settings():
         "followed_channels":       _state.get("followed_channels", []),
         "remote_key":              _state.get("remote_key", ""),
         "wish_host":               _state.get("wish_host", ""),
+        "wish_limit":              remote.wish_limit(),
         "ytdlp_autoupdate":        _state.get("ytdlp_autoupdate", True),
         "ytdlp_last_check":        _state.get("ytdlp_last_check", 0),
         "ffmpeg_last_check":       _state.get("ffmpeg_last_check", 0),

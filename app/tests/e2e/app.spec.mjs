@@ -77,7 +77,11 @@ test('Bibliothek zeigt die Titel und sortiert per Spaltenklick', async () => {
 
 test('Einstellungen: DJ-Schalter und verfolgte Playlists', async () => {
   await page.getByRole('button', { name: 'Einstellungen', exact: true }).click()
-  await page.locator('.tab-btn', { hasText: 'Blend' }).click()
+  await page.locator('.tab-btn', { hasText: 'Übergänge' }).click()
+  // Feineinstellungen sind zugeklappt, die vier Hauptpunkte sichtbar
+  await expect(page.getByLabel('Auf den Takt mischen')).toBeVisible()
+  await expect(page.getByText('Bass tauschen (EQ)')).toHaveCount(0)
+  await page.locator('.fine-head').click()
   await expect(page.getByText('Bass tauschen (EQ)')).toBeVisible()
   await expect(page.getByText('Auf Phrasen einrasten')).toBeVisible()
   await page.locator('.tab-btn', { hasText: 'Download' }).click()
@@ -97,8 +101,13 @@ test('Einstellungen: DJ-Schalter und verfolgte Playlists', async () => {
   await page.locator('.tab-btn', { hasText: 'Wiedergabe' }).click()
   await expect(page.getByLabel('Ausgabegerät')).toBeVisible()
   await expect(page.getByLabel('Ausgabegerät').locator('option').first()).toHaveText('Windows-Standard')
-  await page.locator('.tab-btn', { hasText: 'Blend' }).click()
+  await page.locator('.tab-btn', { hasText: 'Übergänge' }).click()
   await expect(page.getByText('Länge in Takten')).toBeVisible()
+  // Musikwuensche haben einen eigenen Reiter mit der Grenze je Person
+  await page.locator('.tab-btn', { hasText: 'Wünsche' }).click()
+  const fuenf = page.locator('.btn-group').getByRole('button', { name: '5', exact: true })
+  await fuenf.click()
+  await expect(fuenf).toHaveAttribute('aria-pressed', 'true')
   await page.keyboard.press('Escape')
 })
 

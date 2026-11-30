@@ -480,7 +480,7 @@ async def scan_folder(folder: str, recursive: bool | None = None):
     finally:
         _scan_busy -= 1
 
-    parts = [f"{len(_state['library'])} Tracks"]
+    parts = [f"{len(_state['library'])} Titel"]
     if added:    parts.append(f"+{added} neu")
     if updated:  parts.append(f"{updated} aktualisiert")
     if removed:  parts.append(f"{removed} gelöschte entfernt")
@@ -489,21 +489,73 @@ async def scan_folder(folder: str, recursive: bool | None = None):
     await asyncio.sleep(4)
     await core.broadcast({"type": "scan_status", "text": ""})
 
-def _move_many_to_trash(paths: list[str]) -> list[str]:
+def _move_many_to_trash(paths: list[str], quiet: bool = False) -> list[str]:
     """Mehrere Dateien in einem Rutsch in den Papierkorb. Liefert die Pfade,
-    die danach noch da sind (in Benutzung, keine Rechte).
+    die danach noch da sind (in Benutzung, keine Rechte, Cloud nicht erreichbar).
 
-    Ein SHFileOperation-Aufruf fuer viele Dateien ist um ein Vielfaches
-    schneller als einer je Datei (der Papierkorb wird nur einmal angefasst).
+    Cloud-Platzhalter legt Windows NICHT in den Papierkorb, sie sind sofort weg
+    (29.11.2026: 12 von 25 Dateien, gerettet nur durch den Nextcloud-Papierkorb).
+    Deshalb vorher herunterladen; geht das nicht, bleibt die Datei. Danach wird
+    geprueft, ob alles wirklich angekommen ist. quiet: Warnung nur ins Protokoll.
     """
     paths = [p for p in dict.fromkeys(paths) if p and os.path.exists(p)]
-    if not paths:
+    todo = [p for p in paths if not core.cloud_only(p) or core.fetch_local(p)]
+    if len(todo) < len(paths):
+        print(f"[trash] {len(paths) - len(todo)} Datei(en) nur in der Cloud und nicht ladbar, nichts geloescht", flush=True)
+    if not todo:
+        return paths
+    since = time.time()
+    _shell_trash(todo)
+    lost = _not_in_bin([p for p in todo if not os.path.exists(p)], since)
+    if lost:
+        print(f"[trash] NICHT im Papierkorb angekommen: {lost}", flush=True)
+        if not quiet:
+            core.tell({"type": "trash_warning", "count": len(lost), "names": [os.path.basename(p) for p in lost[:5]],
+                       "drive": os.path.splitdrive(os.path.abspath(lost[0]))[0]})
+    return [p for p in paths if os.path.exists(p)]
+
+def _not_in_bin(paths: list[str], since: float, bins: list[Path] | None = None) -> list[str]:
+    """Geloeschte Dateien, die seit since nicht im Papierkorb ihres Laufwerks
+    gelandet sind. Windows legt dort je Datei "$I…" (urspruenglicher Pfad) und
+    "$R…" (Inhalt) ab; gezaehlt wird nur, was beides hat."""
+    if sys.platform != "win32" and bins is None:
         return []
+    want = {os.path.normcase(os.path.abspath(p)): p for p in paths}
+    if not want:
+        return []
+    if bins is None:
+        bins = [Path(d + "\\$Recycle.Bin") for d in {os.path.splitdrive(k)[0] for k in want}]
+    for root in bins:
+        try:
+            users = [d for d in root.iterdir() if d.is_dir()]
+        except OSError:
+            continue                                     # kein Papierkorb auf diesem Laufwerk
+        for user in users:
+            try:
+                infos = [e for e in os.scandir(user) if e.name.startswith("$I")]
+            except OSError:
+                continue                                 # Papierkorb eines anderen Benutzers
+            for e in infos:
+                try:
+                    if os.stat(e.path).st_mtime < since - 5 or not (user / ("$R" + e.name[2:])).exists():
+                        continue
+                    raw = Path(e.path).read_bytes()
+                except OSError:
+                    continue
+                start = 28 if int.from_bytes(raw[:8], "little") >= 2 else 24     # Windows 10/11 : davor
+                old = raw[start:].decode("utf-16-le", "replace").split("\0")[0]
+                want.pop(os.path.normcase(old), None)
+    return list(want.values())
+
+def _shell_trash(paths: list[str]):
+    """Der eigentliche Windows-Aufruf (SHFileOperationW, keine zusaetzliche
+    Bibliothek noetig). Ein Aufruf fuer viele Dateien ist um ein Vielfaches
+    schneller als einer je Datei (der Papierkorb wird nur einmal angefasst)."""
     if sys.platform != "win32":
         for p in paths:
             try: os.remove(p)
             except OSError: pass
-        return [p for p in paths if os.path.exists(p)]
+        return
     import ctypes
     from ctypes import wintypes
 
@@ -520,46 +572,19 @@ def _move_many_to_trash(paths: list[str]) -> list[str]:
         buf = "\0".join(os.path.abspath(p) for p in chunk) + "\0"
         op = SHFILEOPSTRUCTW(None, 3, buf, None, flags, False, None, None)
         try:
-            ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+            rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+            if rc or op.fAnyOperationsAborted:
+                print(f"[trash] Windows meldet Code {rc}, abgebrochen: {bool(op.fAnyOperationsAborted)}", flush=True)
         except Exception as e:
             print(f"[trash] {e}", flush=True)
-    return [p for p in paths if os.path.exists(p)]
 
 def _move_to_trash(path: str) -> bool:
-    """Datei in den Windows-Papierkorb verschieben statt endgueltig loeschen.
-
-    Frueher stand hier os.remove — ein Fehlgriff beim Aufraeumen von
-    Duplikaten war nicht mehr rueckgaengig zu machen, und die Bibliothek
-    kennt einen Knopf, der alle ausgeblendeten Duplikate auf einmal loescht.
-    SHFileOperationW aus der Shell, damit keine zusaetzliche Bibliothek noetig
-    ist. Liefert True, wenn die Datei danach weg ist.
-    """
+    """Eine Datei in den Windows-Papierkorb verschieben statt endgueltig
+    loeschen (frueher os.remove — ein Fehlgriff war nicht rueckgaengig zu
+    machen). Liefert True, wenn die Datei danach weg ist."""
     if not path or not os.path.exists(path):
         return False
-    if sys.platform != "win32":
-        os.remove(path)
-        return True
-    import ctypes
-    from ctypes import wintypes
-
-    class SHFILEOPSTRUCTW(ctypes.Structure):
-        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
-                    ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
-                    ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL),
-                    ("hNameMappings", wintypes.LPVOID), ("lpszProgressTitle", wintypes.LPCWSTR)]
-
-    FO_DELETE = 3
-    FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI = 0x0004, 0x0010, 0x0040, 0x0400
-    # pFrom muss doppelt nullterminiert sein; die zweite Null haengt ctypes an
-    op = SHFILEOPSTRUCTW(None, FO_DELETE, os.path.abspath(path) + "\0", None,
-                         FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
-                         False, None, None)
-    try:
-        rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
-    except Exception as e:
-        print(f"[trash] {path}: {e}", flush=True)
-        return False
-    return rc == 0 and not op.fAnyOperationsAborted and not os.path.exists(path)
+    return not _move_many_to_trash([path])
 
 def _path_in_folder(path: str, folder: str, recursive: bool) -> bool:
     p = os.path.normcase(os.path.abspath(path))
@@ -716,7 +741,7 @@ async def _watcher_loop():
                     finally:
                         _scan_busy -= 1
                     await core.broadcast({"type": "scan_status",
-                                     "text": f"+{added} neue Tracks"})
+                                     "text": f"+{added} neue Titel"})
                     await asyncio.sleep(4)
                     await core.broadcast({"type": "scan_status", "text": ""})
         except Exception as e:

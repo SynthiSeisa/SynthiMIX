@@ -1,4 +1,5 @@
 <script>
+  import { askConfirm } from '../stores/ws.js'
   let { groups = [], onclose, onremove, playlistMode = false } = $props()
 
   // Was der Nutzer hier entschieden hat, liegt in zwei Mengen neben den
@@ -24,12 +25,14 @@
     checked = s
   }
   const checkedCount = $derived(checked.size)
-  function deleteChecked() {
+  const ask = (title) => askConfirm({ title, danger: true, ok: playlistMode ? 'Entfernen' : 'In den Papierkorb',
+    text: playlistMode ? 'Die Dateien selbst bleiben.' : 'Du kannst sie dort wiederherstellen.' })
+  async function deleteChecked() {
     if (checked.size === 0) return
     const msg = playlistMode
       ? `${checked.size} ausgewählte Kopien aus der Playlist entfernen?`
       : `${checked.size} ausgewählte Kopien in den Papierkorb verschieben?`
-    if (!confirm(msg)) return
+    if (!await ask(msg)) return
     for (const p of checked) onremove(p)
     markRemoved(checked)
     checked = new Set()
@@ -103,22 +106,22 @@
     skipped = new Set([...skipped, group.best.path, ...group.others.map(t => t.path)])
   }
 
-  function deleteFolderDupes(folderEntry) {
+  async function deleteFolderDupes(folderEntry) {
     const msg = playlistMode
       ? `${folderEntry.tracks.length} Kopien aus „${folderEntry.name}" aus der Playlist entfernen?`
       : `${folderEntry.tracks.length} Kopien aus „${folderEntry.name}" in den Papierkorb verschieben?`
-    if (!confirm(msg)) return
+    if (!await ask(msg)) return
     folderEntry.tracks.forEach(t => onremove(t.path))
     markRemoved(folderEntry.tracks.map(t => t.path))
   }
 
-  function removeAllLower() {
+  async function removeAllLower() {
     // Nur was noch angezeigt wird — uebersprungene Gruppen bleiben unberuehrt
     const count = remaining.reduce((n, g) => n + g.others.length, 0)
     const msg = playlistMode
       ? `${count} niedrigwertige Kopien aus der Playlist entfernen?`
       : `${count} niedrigwertige Kopien in den Papierkorb verschieben?`
-    if (!confirm(msg)) return
+    if (!await ask(msg)) return
     for (const g of remaining) g.others.forEach(t => onremove(t.path))
     onclose()
   }
