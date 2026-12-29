@@ -1,6 +1,5 @@
 <script>
-  import { settingsOpen, openSettings, send, backendLogs, notes, wishes, toolUpdates, wishesOpen, scanStatus } from '../stores/ws.js'
-  import WishesDialog from './WishesDialog.svelte'
+  import { settingsOpen, openSettings, send, backendLogs, logFolder, notes, wishes, toolUpdates, wishesOpen, scanStatus } from '../stores/ws.js'
   import { theme } from '../lib/prefs.js'
   const win = window.electron ?? {}
 
@@ -82,20 +81,6 @@
     return 'log-info'
   }
 
-  const shortcuts = [
-    ['Space',        'Pause / Fortsetzen'],
-    ['← / →',       '±5 Sekunden springen'],
-    ['Strg + →',    'Nächster Titel'],
-    ['Strg + ←',    'Titelanfang / vorheriger Titel'],
-    ['N',            'Nächster Titel'],
-    ['P',            'Vorheriger Titel'],
-    ['Entf',         'Markierte Titel aus der Warteschlange entfernen'],
-    ['Strg + A',     'Alle auswählen (Warteschlange / Bibliothek)'],
-    ['Shift + Klick','Bereich auswählen'],
-    ['Escape',       'Auswahl aufheben'],
-    ['F11',          'Vollbild umschalten'],
-  ]
-
   // ── Auto-Update ───────────────────────────────────────────────────────────
   const APP_VERSION = __APP_VERSION__
   let updateVersion     = $state(null)
@@ -171,6 +156,8 @@
               <input type="checkbox" bind:checked={autoRefresh} />
               live
             </label>
+            {#if $logFolder}<button class="btn btn-icon btn-sm" onclick={() => window.electron?.openPath?.($logFolder)}
+                    title="Protokoll-Ordner öffnen – dort bleibt es auch nach einem Neustart erhalten" aria-label="Protokoll-Ordner öffnen"><i class="ti ti-folder-open"></i></button>{/if}
             <button class="btn btn-icon btn-sm" onclick={() => send({ type: 'get_logs' })} title="Neu laden" aria-label="Neu laden"><i class="ti ti-refresh"></i></button>
             <button class="btn btn-icon btn-sm" onclick={() => logOpen = false} title="Schließen" aria-label="Schließen"><i class="ti ti-x"></i></button>
           </div>
@@ -206,7 +193,7 @@
             title={isDark ? 'Helles Theme' : 'Dunkles Theme'} aria-label="Theme umschalten">
       <i class="ti {isDark ? 'ti-sun' : 'ti-moon'}"></i>
     </button>
-    <button class="btn btn-sm tb-txt has-badge" onclick={() => wishesOpen.update(v => !v)}
+    <button class="btn btn-sm tb-txt has-badge" class:is-active={$wishesOpen} aria-pressed={$wishesOpen} onclick={() => wishesOpen.update(v => !v)}
             title="Musikw&#252;nsche der G&#228;ste" aria-label="Musikwünsche">
       <i class="ti ti-music"></i><span class="tb-lbl">Wünsche</span>{#if offeneWuensche}<span class="badge">{offeneWuensche}</span>{/if}
     </button>
@@ -261,9 +248,6 @@
   </div>
 {/if}
 
-{#if $wishesOpen}
-  <WishesDialog onclose={() => wishesOpen.set(false)} />
-{/if}
 
 <style>
   .titlebar {
@@ -296,6 +280,7 @@
   @media (max-width: 1000px) { .tb-lbl { display: none } }
   /* Zaehler und Hinweis-Punkt an Icon-Knoepfen */
   .has-badge { position: relative; }
+  .has-badge:has(.badge) { padding-right: 20px; }
   .badge {
     position: absolute; top: 0; right: -2px;
     min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;

@@ -826,28 +826,12 @@ async def _analyze_library_meta_task(only_paths: list[str] | None = None):
             core.spawn(_analyze_library_meta_task(_analyze_pending.pop(0)))
 
 async def _update_track_meta(path: str, title: str, artist: str):
-    """Rewrite ID3/metadata tags in-place using ffmpeg, then update library cache."""
-    suffix = Path(path).suffix
-    tmp = path + '.__tmp' + suffix
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            core.FFMPEG, '-y', '-i', path,
-            '-c', 'copy',
-            '-metadata', f'title={title}',
-            '-metadata', f'artist={artist}',
-            tmp,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-            creationflags=_NO_WINDOW)
-        await proc.wait()
-        if proc.returncode == 0 and os.path.exists(tmp):
-            os.replace(tmp, path)
-    except Exception as e:
-        print(f"[update_meta] {e}")
-    finally:
-        if os.path.exists(tmp):
-            try: os.remove(tmp)
-            except: pass
+    """Titel und Kuenstler in die Datei schreiben. Frueher ueber ffmpeg — das
+    warf dabei Cue-Punkte (Serato), Bewertung und den Kommentar von Mixed In
+    Key weg. Jetzt aendern sich nur diese zwei Felder."""
+    from . import tags
+    await asyncio.get_running_loop().run_in_executor(
+        None, tags._write_title_sync, path, title, artist, True)
     # Update in-memory library regardless of file write success
     for lt in _state["library"]:
         if lt["path"] == path:

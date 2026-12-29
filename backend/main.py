@@ -27,9 +27,9 @@ async def lifespan(application: FastAPI):
     net.install()
     # Liegt eine Sicherung zum Wiederherstellen bereit? Vor dem Laden einspielen
     backup.restore_pending()
+    store.load_settings()                  # zuerst: die Warteschlange prueft damit die Musikordner
     store.load_queue()
     store.load_library()
-    store.load_settings()
     store.load_history()
     store.load_play_log()
     store.load_notes()
@@ -221,7 +221,9 @@ async def handle_message(ws: WebSocket, msg: dict):
             "played":       False,
         }
         if not library._queue_is_duplicate(track["path"], track["title"]):
-            was_idle = _state["current_idx"] == -1
+            # Zeiger -1 heisst nicht immer Stille: nimmt man den laufenden Titel
+            # oben aus der Liste, spielt er weiter — der neue darf ihn nicht abwuergen
+            was_idle = _state["current_idx"] == -1 and not _state["playing"]
             _state["queue"].append(track)
             store.save_queue()
             if was_idle:
@@ -320,56 +322,31 @@ async def handle_message(ws: WebSocket, msg: dict):
             if nxt_path and _state["queue"][nxt_idx].get("lufs", -99) <= -90:
                 core.spawn(media._enrich_track(nxt_path))
     elif t == "wish_accept":
-        wid = msg.get("id")
-        w = next((x for x in _state.get("wishes", []) if x.get("id") == wid), None)
-        if w and w.get("path") and os.path.exists(w["path"]):
-            td = next((lt for lt in _state["library"] if lt.get("path") == w["path"]), None)
-            entry = {
-                "path":         w["path"],
-                "title":        (td or {}).get("title") or w.get("title", ""),
-                "artist":       (td or {}).get("artist", ""),
-                "duration_sec": (td or {}).get("duration_sec", 0),
-                "lufs":         (td or {}).get("lufs", -99.0),
-                "bpm":          (td or {}).get("bpm", 0),
-                "bitrate_kbps": (td or {}).get("bitrate_kbps", 0),
-                "played":       False,
-            }
-            if msg.get("as_next"):
-                pos = remote.wish_next_pos()
-                entry["wish_next"] = True
-                _state["queue"].insert(pos, entry)
-            else:
-                _state["queue"].append(entry)
-            store.save_queue()
-            await core.push_queue()
-            _state["wishes"] = [x for x in _state["wishes"] if x.get("id") != wid]
-            # Merken, damit der Gast sieht, wann sein Titel kommt
-            remote._wish_outcomes[wid] = {"state": "angenommen", "title": w.get("title", ""),
-                                   "path": w["path"], "at": time.time()}
-            remote.save_wishes()
-            await remote.push_wishes()
+        await remote.take_wishes([msg.get("id")], as_next=bool(msg.get("as_next")))
+
+    elif t == "wish_accept_all":
+        # Alle fertigen, in der Reihenfolge der Wuensche
+        await remote.take_wishes([w.get("id") for w in _state.get("wishes", []) if w.get("status") == "bereit"])
 
     elif t == "wish_reject":
-        wid = msg.get("id")
-        w = next((x for x in _state.get("wishes", []) if x.get("id") == wid), None)
-        if w:
-            # Heruntergeladene Datei mitnehmen — abgelehnte Wuensche sollen
-            # den Download-Ordner nicht vollmuellen.
-            p = w.get("path", "")
-            # Nur loeschen, was der Wunsch selbst heruntergeladen hat — nie einen
-            # Titel aus der eigenen Sammlung oder einen, der schon vorher da war.
-            eigen = not w.get("from_library") and not w.get("keep_file")
-            if p and os.path.exists(p) and eigen and msg.get("delete_file", True):
-                if await asyncio.get_running_loop().run_in_executor(None, library._move_to_trash, p):
-                    _state["library"] = [lt for lt in _state["library"] if lt.get("path") != p]
-                    store.save_library()
-                    await core.push_library()
-                else:
-                    print(f"[wishes] konnte {p} nicht in den Papierkorb verschieben", flush=True)
-            _state["wishes"] = [x for x in _state["wishes"] if x.get("id") != wid]
-            remote._wish_outcomes[wid] = {"state": "abgelehnt", "title": w.get("title", "")}
-            remote.save_wishes()
-            await remote.push_wishes()
+        await remote.reject_wish(msg.get("id"), undo=bool(msg.get("undo")),
+                                 delete_file=msg.get("delete_file", True))
+
+    elif t == "wish_undo":
+        await remote.undo_reject(msg.get("id"))
+
+    elif t == "wish_retry":
+        await remote.retry_wish(msg.get("id"))
+
+    elif t == "get_wishes_done":
+        await ws.send_text(json.dumps({"type": "wishes_done", "items": remote.decided_wishes()}))
+
+    elif t == "get_wish_cover":
+        # Ueber die Kennung, nicht ueber einen Pfad (wie bei der Fernbedienung)
+        w = next((x for x in _state.get("wishes", []) if x.get("id") == msg.get("id")), None)
+        if w and w.get("path") and os.path.exists(w["path"]):
+            art = await asyncio.get_running_loop().run_in_executor(None, media._extract_art_sync, w["path"])
+            await ws.send_text(json.dumps({"type": "wish_cover", "id": w["id"], "art": art}))
 
     elif t == "enrich_track":
         path = msg.get("path", "")
@@ -377,15 +354,29 @@ async def handle_message(ws: WebSocket, msg: dict):
         if path and os.path.exists(path):
             core.spawn(media._enrich_track(path, force=force))
 
-    elif t == "play_next":
-        nxt = _state["current_idx"] + 1
-        if nxt < len(_state["queue"]):
-            await handle_message(ws, {"type": "play_at", "index": nxt})
+    elif t in ("play_next", "play_prev"):
+        # Von der Fernbedienung. Die Oberflaeche entscheidet, welcher Titel
+        # kommt — nur sie kennt Zufall, Wiederholen und kaputte Dateien.
+        cmd = {"type": "player_cmd", "cmd": "next" if t == "play_next" else "prev"}
+        for ui in list(core.clients):
+            try:
+                await ui.send_text(json.dumps(cmd))
+                break
+            except Exception:
+                core.clients.discard(ui)
+        else:
+            idx = _state["current_idx"] + (1 if t == "play_next" else -1)
+            if 0 <= idx < len(_state["queue"]):
+                await handle_message(ws, {"type": "play_at", "index": idx})
 
-    elif t == "play_prev":
-        prv = _state["current_idx"] - 1
-        if prv >= 0:
-            await handle_message(ws, {"type": "play_at", "index": prv})
+    elif t == "check_file":
+        # Der Player konnte eine Datei nicht abspielen: Platte weg oder nur sie?
+        path = str(msg.get("path") or "")
+        state, where = await asyncio.get_running_loop().run_in_executor(None, library.file_state, path)
+        if msg.get("not_played") and library.undo_play(path):
+            await core.push_queue()
+            await core.push_library()
+        await ws.send_text(json.dumps({"type": "file_state", "path": path, "state": state, "where": where}))
 
     elif t == "pause":
         _state["playing"] = False
@@ -761,8 +752,7 @@ async def handle_message(ws: WebSocket, msg: dict):
         if sid is not None:
             procs = download._dl_procs.get(sid)
             for proc in (procs if isinstance(procs, list) else [procs] if procs else []):
-                try: proc.kill()
-                except Exception: pass
+                core._kill_quietly(proc)
             _state["downloads"] = [d for d in _state["downloads"]
                                     if d.get("session", d.get("id")) != sid]
         await core.push_downloads()
@@ -1027,24 +1017,32 @@ async def handle_message(ws: WebSocket, msg: dict):
         else:
             future = [(i, q[i]) for i in range(ci + 1, len(q)) if not q[i].get("played")]
             start_i = ci
-        cur_path = q[ci].get("path") if 0 <= ci < len(q) else None
         boosts: set[int] = set()
         if len(future) > 1:
-            idxs, items = zip(*future)
+            items = [qt for _, qt in future]
             remote.wish_forget_order(items)
             infos = [info(qt) for qt in items]
             back = {id(x): qt for x, qt in zip(infos, items)}
             start = info(q[start_i]) if 0 <= start_i < len(q) else None
             order, boosts = await asyncio.get_running_loop().run_in_executor(None, keys._harmonic_order, start, infos)
-            for n, (i, x) in enumerate(zip(idxs, order)):
+            # Das Rechnen dauert bei langen Listen ueber eine Sekunde. Was
+            # inzwischen entfernt, eingefuegt oder gestartet wurde, zaehlt:
+            # nur auf die Plaetze verteilen, die jetzt noch dazugehoeren.
+            q, ci = _state["queue"], _state["current_idx"]
+            mine = {id(qt) for qt in items}
+            slots = [i for i, qt in enumerate(q) if id(qt) in mine and i != ci and (sel or i > ci)]
+            free = {id(q[i]) for i in slots}
+            sorted_items = []
+            for n, x in enumerate(order):
                 qt = back[id(x)]
                 if n in boosts:
                     qt["energy_boost"] = True
                 else:
                     qt.pop("energy_boost", None)
+                if id(qt) in free:
+                    sorted_items.append(qt)
+            for i, qt in zip(slots, sorted_items):
                 q[i] = qt
-            if cur_path:
-                _state["current_idx"] = next((i for i, t in enumerate(q) if t.get("path") == cur_path), ci)
             store.save_queue()
             await core.push_queue()
         unknown = sum(1 for _, qt in future if not keys._key_to_camelot(info(qt).get("key")))
@@ -1471,7 +1469,7 @@ async def handle_message(ws: WebSocket, msg: dict):
         media._norm_cancel = True
 
     elif t == "get_logs":
-        await ws.send_json({"type": "logs", "lines": list(core._log_buffer)})
+        await ws.send_json({"type": "logs", "lines": list(core._log_buffer), "folder": str(core._log_path().parent)})
 
     elif t == "check_tools":
         core.spawn(tools._check_tools(ws))
@@ -1575,7 +1573,8 @@ async def websocket_endpoint(ws: WebSocket):
                 await handle_message(ws, msg)
             except Exception:
                 import traceback
-                print(f"[handler error] {data[:80]!r}", file=sys.stderr)
+                # Nur die Art der Nachricht: der Inhalt kann ein Zugangsschluessel sein
+                print(f"[handler error] {_msg_type(data)}", file=sys.stderr)
                 traceback.print_exc()
     except WebSocketDisconnect:
         pass
@@ -1586,7 +1585,13 @@ async def websocket_endpoint(ws: WebSocket):
         core._lib_sent.pop(ws, None)
 
 
+def _msg_type(data: str) -> str:
+    m = re.search(r'"type"\s*:\s*"(\w+)"', data)
+    return m.group(1) if m else "unlesbare Nachricht"
+
+
 if __name__ == "__main__":
+    core.start_file_log()
     # Keine Kompression: nur lokal, und sie kostete bei der ganzen Bibliothek
     # (~1,5 MB) rund 0,4 s — so lange stand jede weitere Anfrage an
     uvicorn.run(app, host="127.0.0.1", port=core._BACKEND_PORT, log_level="warning",

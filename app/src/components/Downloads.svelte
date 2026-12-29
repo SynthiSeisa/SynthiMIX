@@ -306,7 +306,7 @@
                   {:else if s.session_label && !s.session_label.startsWith('http')}
                     {trackLabel(s.session_label)}
                   {:else}
-                    <em class="muted">Abgeschlossen</em>
+                    <em class="muted">{s.status === 'error' ? 'Fehlgeschlagen' : 'Abgeschlossen'}</em>
                   {/if}
                 </span>
                 {#if tt > 1}

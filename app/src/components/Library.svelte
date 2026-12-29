@@ -2,7 +2,7 @@
   import EmptyState from './EmptyState.svelte'
   import { columnsToHide } from '../lib/columns.js'
   import { onMount, untrack, tick } from 'svelte'
-  import { askConfirm, library, queue, scanStatus, playlists, send, normalizeProgress, dlHistory, scanRecursive, playlistContent, playlistRenamed, appSettings, downloadTree, downloadTreeLoaded, skipNextCrossfade, analyzeProgress, selectionOwner, favorites, trackIdentified, acoustidApiKey, openSettings, connected, qualityScan, revealPath, excludedFolders, watchedFolders, downloadDir, startQualityBatch, startVideoScan, playlistImported, openSetLoudness, importPlaylistFile, playlistFolders, playlistFolderResult, undoAction, runUndo, notify } from '../stores/ws.js'
+  import { askConfirm, library, queue, scanStatus, playlists, send, normalizeProgress, dlHistory, playlistContent, playlistRenamed, appSettings, downloadTree, downloadTreeLoaded, skipNextCrossfade, analyzeProgress, selectionOwner, favorites, trackIdentified, acoustidApiKey, openSettings, connected, qualityScan, revealPath, excludedFolders, watchedFolders, downloadDir, startQualityBatch, startVideoScan, playlistImported, openSetLoudness, importPlaylistFile, playlistFolders, playlistFolderResult, undoAction, runUndo, notify } from '../stores/ws.js'
   import BetterVersionDialog from './BetterVersionDialog.svelte'
   import { keySortValue } from '../lib/keys.js'
   import { rawIndexAt, rangePaths, edgeScroll, isSweepMove } from '../lib/sweepselect.js'
@@ -1017,6 +1017,8 @@
     if (!navMode.startsWith('playlist:')) return new Map()
     return new Map(($playlistContent[navMode.slice(9)] ?? []).map((pt, i) => [pt.path, i + 1]))
   })
+  // Text steht links, Zahlen rechts — die Ueberschrift ueber ihren Werten
+  const TEXT_COLS = new Set(['title', 'artist', 'album', 'genre', 'album_artist', 'folder', 'comment'])
   function setSort(key) {
     if (ownOrder && !dlColSort) { dlColSort = true; sortCol = key; sortAsc = key === 'title' || key === 'key'; return }
     if (sortCol === key) sortAsc = !sortAsc
@@ -2358,7 +2360,7 @@
         {#each cols as col, ci}
           <button
             data-col={col.key}
-            class="col-btn {ci === 0 ? 'col-first' : ''} {sortCol === col.key && sortShown ? 'sort-active' : ''}"
+            class="col-btn {ci === 0 || TEXT_COLS.has(col.key) ? 'col-first' : ''} {sortCol === col.key && sortShown ? 'sort-active' : ''}"
             style="width:{colWidths[col.key] + (col.key === 'title' ? titleExtra : 0)}px;flex-shrink:0;{ci === 0 ? 'text-align:left' : ''};position:relative"
             draggable="true"
             ondragstart={(e) => onColDragStart(e, col.key)}
@@ -2960,7 +2962,7 @@
     cursor: pointer; flex-shrink: 0;
   }
   .t-sec-hdr:hover { color: var(--c-tx1); }
-  .t-sec-label { flex: 1; }
+  .t-sec-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .t-chevron { font-size: 13px; flex-shrink: 0; transition: transform .15s; }
   .t-sec-ico { font-size: 14px; opacity: .75; flex-shrink: 0; }
   .t-sub-hdr { padding-left: 22px; text-transform: none; letter-spacing: 0; font-size: var(--fs-body); font-weight: 600; }
@@ -2993,7 +2995,9 @@
   .row-act.is-on { color: var(--c-accent-tx); }
   .row-act-danger:hover { background: var(--c-red-bg); color: var(--c-red-tx); }
   /* Im Abschnittskopf immer sichtbar, aber zurueckhaltend */
-  .t-sec-hdr .row-act { opacity: .8; }
+  .t-sec-hdr .row-act { opacity: .8; width: 20px; }
+  .t-sec-hdr:has(.row-act + .row-act) { gap: 4px; letter-spacing: .04em; }
+  .t-sec-hdr .row-act + .row-act { margin-left: -4px; }
 
   /* A–Z-Sprungleiste */
   .artist-az {

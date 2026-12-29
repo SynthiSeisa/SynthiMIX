@@ -145,8 +145,9 @@ async def _title_suggest(ws: WebSocket, online: bool = False, only: set | None =
                has_lastfm=bool(lfm_key))
 
 
-def _write_title_sync(path: str, title: str, artist: str) -> bool:
-    """Nur Titel- und Kuenstler-Tag aendern, alle anderen Tags bleiben."""
+def _write_title_sync(path: str, title: str, artist: str, clear_artist: bool = False) -> bool:
+    """Nur Titel- und Kuenstler-Tag aendern, alle anderen Tags bleiben.
+    clear_artist: leerer Kuenstler heisst loeschen statt unveraendert lassen."""
     import mutagen
     ext = Path(path).suffix.lower()
     try:
@@ -157,7 +158,8 @@ def _write_title_sync(path: str, title: str, artist: str) -> bool:
             except ID3NoHeaderError:
                 tags = ID3()
             tags.setall("TIT2", [TIT2(encoding=3, text=title)])
-            tags.setall("TPE1", [TPE1(encoding=3, text=artist)]) if artist else None
+            if artist or clear_artist:
+                tags.setall("TPE1", [TPE1(encoding=3, text=artist)] if artist else [])
             v = tags.version[1] if tags.version and tags.version[1] in (3, 4) else 3
             tags.save(path, v2_version=v)
             return True
@@ -169,16 +171,20 @@ def _write_title_sync(path: str, title: str, artist: str) -> bool:
         if ext in (".wav", ".aif", ".aiff"):
             from mutagen.id3 import TIT2, TPE1
             f.tags.setall("TIT2", [TIT2(encoding=3, text=title)])
-            if artist:
-                f.tags.setall("TPE1", [TPE1(encoding=3, text=artist)])
+            if artist or clear_artist:
+                f.tags.setall("TPE1", [TPE1(encoding=3, text=artist)] if artist else [])
         elif ext in (".m4a", ".mp4", ".aac"):
             f.tags["\xa9nam"] = [title]
             if artist:
                 f.tags["\xa9ART"] = [artist]
+            elif clear_artist:
+                f.tags.pop("\xa9ART", None)
         else:
             f.tags["title"] = [title]
             if artist:
                 f.tags["artist"] = [artist]
+            elif clear_artist and "artist" in f.tags:
+                del f.tags["artist"]
         f.save()
         return True
     except Exception as e:
@@ -728,7 +734,7 @@ async def _acoustid_identify(path: str, text_fallback: bool = True, fp_sem=None,
         return {'error': 'Kein Fingerprint generiert'}
 
     loop = asyncio.get_running_loop()
-    _UA = 'SynthiMIX/1.4 (https://github.com/SynthiSeisa/SynthiMIX)'
+    _UA = 'SynthiMIX (+https://github.com/SynthiSeisa/SynthiMIX)'   # nie eine private Adresse
 
     params = _parse.urlencode({
         'client': api_key, 'fingerprint': fingerprint, 'duration': duration,

@@ -2,6 +2,7 @@
   import EmptyState from './EmptyState.svelte'
   import { get } from 'svelte/store'
   import { keyCompat } from '../lib/keys.js'
+  import PaneTabs from './PaneTabs.svelte'
   import KeyChip from './KeyChip.svelte'
   import { startFileDrag, ownDrag, hasFiles, droppedPaths } from '../lib/fileDrag.js'
   import { queue, playerState, library, playlists, playMode, send, automixStatus, introSkipPaths, settings, appSettings, skipNextCrossfade, autoRemovePlayed, livePositionMs, selectionOwner, radioEnabled, radioStatus, harmonicResult } from '../stores/ws.js'
@@ -558,8 +559,7 @@
 
   <!-- Header -->
   <div class="queue-header">
-    <span class="eyebrow">Warteschlange</span>
-    <span class="queue-count">{$queue.length}</span>
+    <PaneTabs />
     <button class="btn btn-sm" class:is-active={$radioEnabled}
             title={$radioEnabled ? 'Radio ausschalten' : 'Radio: hält die Warteschlange mit passenden Titeln gefüllt — meist aus der Bibliothek, jeder 5. neu'}
             onclick={() => send({ type: 'set_radio', enabled: !$radioEnabled })}>
@@ -817,10 +817,6 @@
     display: flex; align-items: center; gap: var(--sp-2);
     height: 40px; padding: 0 var(--sp-2) 0 var(--sp-3); flex-shrink: 0;
     background: var(--c-bg2); border-bottom: 1px solid var(--c-br1);
-  }
-  .queue-count {
-    font-size: var(--fs-cap); font-weight: 700; color: var(--c-tx2); font-variant-numeric: tabular-nums;
-    background: var(--c-bg5); border: 1px solid var(--c-br2); border-radius: 10px; padding: 1px 7px;
   }
   .queue-sub {
     display: flex; align-items: baseline; gap: var(--sp-3); flex-shrink: 0;

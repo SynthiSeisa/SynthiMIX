@@ -1,10 +1,11 @@
 <script>
   import { get }    from 'svelte/store'
   import { onMount } from 'svelte'
-  import { connected, playerState, queue, send, settingsOpen, setupOpen, appSettings, library, watchedFolders } from './stores/ws.js'
+  import { connected, playerState, send, playerCmd, settingsOpen, setupOpen, appSettings, library, watchedFolders, wishesOpen } from './stores/ws.js'
   import SetupWizard from './components/SetupWizard.svelte'
   import BackendNotice from './components/BackendNotice.svelte'
   import WishToast from './components/WishToast.svelte'
+  import WishPanel from './components/WishPanel.svelte'
   import QualityBatchDialog from './components/QualityBatchDialog.svelte'
   import RelocateDialog from './components/RelocateDialog.svelte'
   import LeftoversDialog from './components/LeftoversDialog.svelte'
@@ -43,20 +44,15 @@
 
   onMount(() => {
     window.electron?.onMediaKey?.((key) => {
-      const state = get(playerState)
-      const q     = get(queue)
       switch (key) {
         case 'play_pause':
-          send({ type: state.playing ? 'pause' : 'resume' })
+          send({ type: get(playerState).playing ? 'pause' : 'resume' })
           break
         case 'next':
-          if (state.current_idx + 1 < q.length)
-            send({ type: 'play_at', index: state.current_idx + 1 })
+          playerCmd('next')
           break
         case 'prev':
-          if (state.position_ms > 3000) send({ type: 'seek', position_ms: 0 })
-          else if (state.current_idx > 0)
-            send({ type: 'play_at', index: state.current_idx - 1 })
+          playerCmd('restart_or_prev')
           break
         case 'stop':
           send({ type: 'pause' })
@@ -69,20 +65,15 @@
     const tag = e.target?.tagName ?? ''
     if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return
 
-    const state = get(playerState)
-    const q     = get(queue)
-
     switch (e.code) {
       case 'Space':
         e.preventDefault()
-        send({ type: state.playing ? 'pause' : 'resume' })
+        send({ type: get(playerState).playing ? 'pause' : 'resume' })
         break
       case 'ArrowLeft':
         e.preventDefault()
         if (e.ctrlKey || e.metaKey) {
-          if (state.position_ms > 3000) send({ type: 'seek', position_ms: 0 })
-          else if (state.current_idx > 0)
-            send({ type: 'play_at', index: state.current_idx - 1 })
+          playerCmd('restart_or_prev')
         } else {
           send({ type: 'seek_relative', delta_ms: -5000 })
         }
@@ -90,8 +81,7 @@
       case 'ArrowRight':
         e.preventDefault()
         if (e.ctrlKey || e.metaKey) {
-          if (state.current_idx + 1 < q.length)
-            send({ type: 'play_at', index: state.current_idx + 1 })
+          playerCmd('next')
         } else {
           send({ type: 'seek_relative', delta_ms: 5000 })
         }
@@ -99,15 +89,13 @@
       case 'KeyN':
         if (!e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault()
-          if (state.current_idx + 1 < q.length)
-            send({ type: 'play_at', index: state.current_idx + 1 })
+          playerCmd('next')
         }
         break
       case 'KeyP':
         if (!e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault()
-          if (state.current_idx > 0)
-            send({ type: 'play_at', index: state.current_idx - 1 })
+          playerCmd('prev')
         }
         break
       case 'F11':
@@ -176,7 +164,9 @@
 
       <!-- Queue -->
       <div class="queue-pane" style="height: {dlCollapsed ? '100%' : queuePct + '%'}">
-        <Queue />
+        <!-- Die Warteschlange bleibt darunter bestehen (Zufall, Rollstand); die Wünsche liegen darüber -->
+        <div class="queue-hold" inert={$wishesOpen}><Queue /></div>
+        {#if $wishesOpen}<WishPanel />{/if}
       </div>
 
       {#if !dlCollapsed}
@@ -397,7 +387,9 @@
   .h-handle:hover { background: color-mix(in srgb, var(--c-accent) 27%, transparent); }
 
   /* ── Queue pane ────────────────────────────────────────────────────────── */
+  .queue-hold { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .queue-pane {
+    position: relative;
     display: flex;
     flex-direction: column;
     overflow: hidden;

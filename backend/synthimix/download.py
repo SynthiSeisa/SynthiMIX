@@ -10,7 +10,7 @@ from fastapi import WebSocket
 from pathlib import Path
 from typing import Any
 from .core import _NO_WINDOW, _state
-from . import channels, core, leftovers, library, media, search, spotify, store, tools
+from . import channels, core, leftovers, library, media, search, spotify, store
 
 _dl_procs: dict[int, Any] = {}  # session_id → asyncio.Process oder Liste davon (Playlist parallel)
 _DL_PARALLEL = 3                  # gleichzeitige yt-dlp-Prozesse bei Playlists (Standard, einstellbar 1-6)
@@ -260,7 +260,7 @@ async def _audit_playlist_for_videos(playlist_url: str, progress=None,
         await proc.wait()
     except asyncio.CancelledError:
         if proc and proc.returncode is None:
-            try: proc.kill()
+            try: core._kill_quietly(proc)
             except Exception: pass
         raise
     except Exception:
@@ -395,6 +395,13 @@ def _dl_folder_error(folder: str, e: OSError) -> str:
     weg = isinstance(e, FileNotFoundError) or (drive and not os.path.exists(drive + os.sep))
     was = "gibt es an diesem PC nicht" if weg else "lässt sich nicht benutzen"
     return f"Download-Ordner {folder} {was} – unter Einstellungen → Download einen anderen wählen"
+
+def _dl_exception_text(e: Exception) -> str:
+    """Laesst sich yt-dlp nicht starten, stand da nur "[WinError 2] …"."""
+    if isinstance(e, OSError) and getattr(e, "winerror", None) in (2, 5, 193, 225):
+        return ("yt-dlp fehlt oder wird blockiert (oft vom Virenschutz) – "
+                "unter Einstellungen → Dienste neu laden")
+    return str(e)[:160] or type(e).__name__
 
 _SPOTIFY_UNREADABLE = "Spotify-Link nicht lesbar (privat, gelöscht oder kein Netz)"
 
@@ -724,6 +731,13 @@ async def _temp_cleanup_loop():
     nur im Download-Ordner, nur aelter als eine Stunde, nie waehrend ein
     Download laeuft. Beim Start und danach alle 30 Minuten."""
     await asyncio.sleep(90)
+    try:
+        ordner = [f for f in [*_state.get("watched_folders", []), _state.get("download_dir")] if f and os.path.isdir(f)]
+        r = await asyncio.get_running_loop().run_in_executor(None, leftovers.sweep_after_crash, ordner)
+        if any(r.values()):
+            print(f"[reste] nach Abbruch: {r['weg']} Zwischendatei(en) entfernt, {r['gerettet']} Titel gerettet", flush=True)
+    except Exception as e:
+        print(f"[reste] {e}", flush=True)
     while True:
         try:
             folder = _state.get("download_dir") or str(core.BASE_DIR / "Downloads")
@@ -1579,9 +1593,11 @@ async def run_download(url: str, fmt_id: str = "mp3-best", entries: list[dict] |
             hdr["reason"] = _dl_error_reason(hdr["error_msg"])
 
     except Exception as e:
+        print(f"[download] Fehler: {type(e).__name__}: {e}", flush=True)
+        text = _dl_exception_text(e)
         hdr["status"]      = "error"
-        hdr["status_text"] = str(e)[:60]
-        hdr["error_msg"]   = str(e)[:120]
+        hdr["status_text"] = "✗ Fehler"
+        hdr["error_msg"]   = text
 
     finally:
         _dl_procs.pop(session_id, None)

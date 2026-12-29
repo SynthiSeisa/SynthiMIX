@@ -116,6 +116,9 @@ async def _update_ytdlp(ws: WebSocket | None = None):
             await _check_tools(ws)
         return True
     except Exception as e:
+        for p in core._YTDLP_TOOLS.glob("yt-dlp-*.part"):       # halbe Datei nicht liegen lassen
+            try: p.unlink()
+            except OSError: pass
         await _send(f"❌ {e}", -1)
         return False
 
@@ -132,15 +135,17 @@ async def _download_fpcalc(ws):
             import tempfile as _tf
             with _tf.NamedTemporaryFile(suffix='.zip', delete=False) as _f:
                 tmp = Path(_f.name)
-            _urllib_req.urlretrieve(_FPCALC_URL, tmp)
-            with zipfile.ZipFile(tmp) as zf:
-                names = zf.namelist()
-                exe_name = next((n for n in names if n.lower().endswith('fpcalc.exe')), None)
-                if not exe_name:
-                    raise FileNotFoundError("fpcalc.exe not in zip")
-                with zf.open(exe_name) as src, open(core.FPCALC_LOCAL, 'wb') as dst:
-                    shutil.copyfileobj(src, dst)
-            tmp.unlink(missing_ok=True)
+            try:
+                _urllib_req.urlretrieve(_FPCALC_URL, tmp)
+                with zipfile.ZipFile(tmp) as zf:
+                    names = zf.namelist()
+                    exe_name = next((n for n in names if n.lower().endswith('fpcalc.exe')), None)
+                    if not exe_name:
+                        raise FileNotFoundError("fpcalc.exe not in zip")
+                    with zf.open(exe_name) as src, open(core.FPCALC_LOCAL, 'wb') as dst:
+                        shutil.copyfileobj(src, dst)
+            finally:                                   # auch wenn das Netz abreisst
+                tmp.unlink(missing_ok=True)
         await loop.run_in_executor(None, _do_download)
     except Exception as e:
         await _send("fpcalc_install_error", text=str(e))

@@ -221,6 +221,10 @@
     { id: 'info',     label: 'Info',       icon: 'ti-info-circle' },
   ]
 
+  // Jeder Bereich beginnt oben — sonst blieb die Stelle vom vorigen stehen
+  let contentEl
+  $effect(() => { void tab; contentEl?.scrollTo(0, 0) })
+
   function close() { settingsOpen.set(false) }
 
   // Tabs mit offenem Update-Hinweis bekommen einen Punkt
@@ -531,7 +535,7 @@
 
       <!-- Right content -->
       <!-- Lange Erklaerungen liegen hinter einem ⓘ am Gruppentitel (lib/infohints.js) -->
-      <div class="content" use:infoHints>
+      <div class="content" use:infoHints bind:this={contentEl}>
 
         <!-- ── WIEDERGABE ──────────────────────────────────────────────── -->
         {#if tab === 'playback'}
@@ -1685,15 +1689,21 @@
             <div class="group-title">Tastenkürzel</div>
             <table class="shortcuts">
               <tbody>
-                <tr><td>Space</td><td>Pause / Weiter</td></tr>
+                <tr><td>Leertaste</td><td>Pause / Weiter</td></tr>
                 <tr><td>← / →</td><td>±5 Sekunden spulen</td></tr>
                 <tr><td>Strg + →</td><td>Nächster Titel</td></tr>
                 <tr><td>Strg + ←</td><td>Titelanfang (nochmals: vorheriger Titel)</td></tr>
                 <tr><td>N</td><td>Nächster Titel</td></tr>
                 <tr><td>P</td><td>Vorheriger Titel</td></tr>
-                <tr><td>Entf</td><td>Markierte Queue-Einträge entfernen</td></tr>
+                <tr><td>Strg + F</td><td>In der Bibliothek suchen</td></tr>
+                <tr><td>↑ / ↓</td><td>Titel in der Bibliothek auswählen</td></tr>
+                <tr><td>Enter</td><td>Markierte Titel in die Warteschlange</td></tr>
+                <tr><td>Entf</td><td>Markierte Titel entfernen</td></tr>
                 <tr><td>Strg + A</td><td>Alle markieren (Warteschlange / Bibliothek)</td></tr>
+                <tr><td>Umschalt + Klick</td><td>Bereich markieren</td></tr>
                 <tr><td>Esc</td><td>Markierung aufheben</td></tr>
+                <tr><td>F5</td><td>Ordner neu einlesen</td></tr>
+                <tr><td>F11</td><td>Vollbild</td></tr>
               </tbody>
             </table>
           </div>

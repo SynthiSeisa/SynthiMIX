@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from fastapi import WebSocket
@@ -19,6 +20,59 @@ Replaces the PyQt5 main thread with a clean async server.
 
 # ── In-Memory Log Buffer ──────────────────────────────────────────────────────
 _log_buffer: deque = deque(maxlen=600)
+
+# Zusaetzlich auf die Platte: nach einem Absturz oder Neustart waren die
+# Meldungen vom Abend sonst weg. Startet erst mit start_file_log(), damit Tests
+# nichts schreiben.
+_LOG_MAX_BYTES = 2_000_000
+_log_file = None
+_log_lock = threading.Lock()
+
+
+def _log_path() -> Path:
+    return BASE_DIR / "logs" / "synthimix.log"
+
+
+def _open_log():
+    """Volle Datei beiseitelegen (eine aeltere bleibt), dann anhaengen."""
+    global _log_file
+    p = _log_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if p.exists() and p.stat().st_size > _LOG_MAX_BYTES:
+        os.replace(p, p.with_name("synthimix.alt.log"))
+    _log_file = open(p, "a", encoding="utf-8", errors="replace", buffering=1)
+
+
+def start_file_log():
+    with _log_lock:
+        try:
+            _open_log()
+        except OSError:
+            return
+    print("[start] Protokoll " + time.strftime("%d.%m.%Y %H:%M"), flush=True)
+
+
+def stop_file_log():
+    global _log_file
+    with _log_lock:
+        if _log_file:
+            _log_file.close()
+        _log_file = None
+
+
+def _write_log(line: str):
+    """Darf nie stoeren: volle oder abgezogene Platte beendet nur das Mitschreiben."""
+    global _log_file
+    if _log_file is None:
+        return
+    with _log_lock:
+        try:
+            _log_file.write(time.strftime("%d.%m. %H:%M:%S ") + line + "\n")
+            if _log_file.tell() > _LOG_MAX_BYTES:
+                _log_file.close()
+                _open_log()
+        except (OSError, ValueError, AttributeError):
+            _log_file = None
 
 class _LogTee:
     """Schreibt gleichzeitig auf den Original-Stream und in den Log-Buffer."""
@@ -43,6 +97,7 @@ class _LogTee:
             line = line.rstrip()
             if line:
                 _log_buffer.append(self._prefix + line)
+                _write_log(self._prefix + line)
     def flush(self):
         try:
             self._orig.flush()
@@ -460,8 +515,18 @@ def is_temp_audio(name: str) -> bool:
     return bool(_TEMP_AUDIO_RE.search(name or ""))
 
 def _kill_quietly(proc):
-    """Prozess einer abgebrochenen Suche beenden (sonst liefe yt-dlp weiter)."""
+    """yt-dlp samt allem beenden, was es gestartet hat. yt-dlp.exe besteht aus
+    zwei Prozessen: kill() traf nur den aeusseren, der innere lud weiter — ein
+    abgebrochener Download wurde trotzdem fertig (gemessen 29.12.2026)."""
     if proc is not None and proc.returncode is None:
+        pid = getattr(proc, "pid", None)
+        if sys.platform == "win32" and type(pid) is int:
+            try:
+                subprocess.Popen(["taskkill", "/F", "/T", "/PID", str(pid)], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+                return
+            except OSError:
+                pass
         try:
             proc.kill()
         except (ProcessLookupError, OSError):

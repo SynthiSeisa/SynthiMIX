@@ -47,6 +47,8 @@ const ICONS = [
   ['player-track-prev', 'outline'],
   ['refresh',         'outline'],
   ['folder-search',   'outline'],
+  ['folder-open',     'outline'],
+  ['plug-connected-x', 'outline'],
   ['plus',            'outline'],
   ['check',           'outline'],
   ['alert-triangle',  'outline'],

@@ -10,7 +10,9 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 from . import core, library
@@ -191,6 +193,55 @@ class Tracker:
     async def _again(self):
         await asyncio.sleep(2)
         await asyncio.get_running_loop().run_in_executor(None, self.clean)
+
+
+# ── Nach einem Absturz ───────────────────────────────────────────────────────
+STAGED = ".synthimix-neu"                # fertige neue Fassung kurz vor dem Austausch
+_OWN_TEMP_RE = re.compile(r"\.(?:__tmp|norm_tmp)\.[a-z0-9]{2,5}$", re.IGNORECASE)
+
+
+def _alt(p, age: float) -> bool:
+    try:
+        return time.time() - os.path.getmtime(p) >= age
+    except OSError:
+        return False
+
+
+def sweep_after_crash(folders: list[str]) -> dict:
+    """Stromausfall oder Absturz mitten im Schreiben: was SynthiMIX selbst
+    angelegt hat, wegraeumen. War der Titel schon im Papierkorb und die neue
+    Fassung noch nicht umbenannt, bekommt sie ihren Namen."""
+    weg = 0
+    base, temp = Path(core.BASE_DIR), Path(tempfile.gettempdir())
+    eigene = [(p, 3600) for p in (base / "tools").glob("*.part")]
+    eigene += [(p, 3600) for p in base.glob("*.tmp") if p.with_suffix(".json").exists()]
+    eigene += [(p, 86400) for m in ("synthimix-ersatz-*", "synthimix-dl-*.txt") for p in temp.glob(m)]
+    for p, age in eigene:
+        if _alt(p, age):
+            try:
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+                weg += 1
+            except OSError:
+                pass
+    trash, gerettet, seen = [], 0, set()
+    for folder in folders:
+        for root, _, files in os.walk(folder):
+            for f in files:
+                p = os.path.join(root, f)
+                if not (f.endswith(STAGED) or _OWN_TEMP_RE.search(f)) or p in seen or not _alt(p, 3600):
+                    continue
+                seen.add(p)
+                ziel = p[:-len(STAGED)]
+                if f.endswith(STAGED) and not os.path.exists(ziel):
+                    try:
+                        os.replace(p, ziel)
+                        gerettet += 1
+                    except OSError:
+                        pass
+                else:
+                    trash.append(p)
+    left = library._move_many_to_trash(trash, True) if trash else []
+    return {"weg": weg + len(trash) - len(left), "gerettet": gerettet}
 
 
 # ── Alte Reste suchen und aufraeumen ─────────────────────────────────────────

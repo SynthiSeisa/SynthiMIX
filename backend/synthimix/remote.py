@@ -116,15 +116,19 @@ def load_wishes():
     global _wish_counter
     try:
         if core.WISHES_FILE.exists():
-            _state["wishes"] = json.loads(core.WISHES_FILE.read_text(encoding="utf-8"))
-            _wish_counter = max((w.get("id", 0) for w in _state["wishes"]), default=0)
+            alle = json.loads(core.WISHES_FILE.read_text(encoding="utf-8"))
+            _state["wishes"] = [w for w in alle if not w.get("rejected")]
+            # Beim Beenden lief noch die Frist zum Zuruecknehmen: jetzt aufraeumen
+            _rejected.clear()
+            _rejected.update({w["id"]: w for w in alle if w.get("rejected")})
+            _wish_counter = max((w.get("id", 0) for w in alle), default=0)
     except Exception as e:
         print(f"[wishes] konnte nicht geladen werden: {e}", flush=True)
         _state["wishes"] = []
 
 def save_wishes():
     try:
-        core.WISHES_FILE.write_text(json.dumps(_state.get("wishes", []),
+        core.WISHES_FILE.write_text(json.dumps([*_state.get("wishes", []), *_rejected.values()],
                                           ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception as e:
         print(f"[wishes] konnte nicht gespeichert werden: {e}", flush=True)
@@ -135,6 +139,8 @@ def _resume_wishes():
     Vorher blieben sie fuer immer auf "laedt…" stehen: gespeichert wird der
     Status, die Arbeit selbst lief nur im alten Prozess.
     """
+    for w in list(_rejected.values()):
+        core.spawn(_finish_reject(w, 0))
     for w in _state.get("wishes", []):
         if w.get("status") not in ("neu", "laedt", "analysiert"):
             continue
@@ -206,6 +212,140 @@ def wish_moved(i: int):
     q = _state["queue"]
     if not any(0 <= j < len(q) and q[j].get("wish_next") for j in (i - 1, i + 1)):
         q[i].pop("wish_next", None)
+
+# ── Entscheidungen des DJs ──────────────────────────────────────────────────
+# Abgelehnte Wuensche bleiben kurz zuruecknehmbar; erst danach wandert die
+# eigens geladene Datei in den Papierkorb. Sie stehen so lange mit in
+# wishes.json, damit nach einem Beenden in dieser Frist nichts liegen bleibt.
+WISH_UNDO_SEC = 13            # etwas laenger als der Hinweis in der Oberflaeche
+_rejected: dict[int, dict] = {}
+
+def _decided(w: dict, state: str, **kw):
+    _wish_outcomes[w["id"]] = {"state": state, "title": w.get("title", ""), "names": w.get("names", []),
+                               "at": time.time(), **kw}
+
+async def take_wishes(ids: list, as_next: bool = False) -> int:
+    """Wuensche in die Warteschlange uebernehmen. Liefert, wie viele es waren."""
+    n = 0
+    for wid in ids:
+        w = next((x for x in _state.get("wishes", []) if x.get("id") == wid), None)
+        if not w or not w.get("path"):
+            continue
+        # Datei inzwischen weg (Platte ab, geloescht)? Sagen statt nichts tun
+        if not os.path.exists(w["path"]):
+            w["status"], w["error"] = "fehler", await _missing_text(w["path"])
+            continue
+        td = next((lt for lt in _state["library"] if lt.get("path") == w["path"]), None) or {}
+        entry = {"path": w["path"], "title": td.get("title") or w.get("title", ""),
+                 "artist": td.get("artist", ""), "duration_sec": td.get("duration_sec", 0),
+                 "lufs": td.get("lufs", -99.0), "bpm": td.get("bpm", 0),
+                 "bitrate_kbps": td.get("bitrate_kbps", 0), "played": False}
+        if as_next:
+            pos = wish_next_pos()
+            entry["wish_next"] = True
+            _state["queue"].insert(pos, entry)
+        else:
+            _state["queue"].append(entry)
+        _state["wishes"] = [x for x in _state["wishes"] if x.get("id") != wid]
+        # Merken, damit der Gast sieht, wann sein Titel kommt
+        _decided(w, "angenommen", path=w["path"])
+        n += 1
+    if n:
+        store.save_queue()
+        await core.push_queue()
+    save_wishes()
+    await push_wishes()
+    return n
+
+async def _missing_text(path: str) -> str:
+    state, where = await asyncio.get_running_loop().run_in_executor(None, library.file_state, path)
+    return f"{where} ist nicht erreichbar" if state == "platte" else "Datei ist nicht mehr vorhanden"
+
+async def reject_wish(wid, undo: bool = False, delete_file: bool = True):
+    w = next((x for x in _state.get("wishes", []) if x.get("id") == wid), None)
+    if not w:
+        return
+    w["rejected"] = time.time()
+    w["drop_file"] = bool(delete_file)
+    _state["wishes"] = [x for x in _state["wishes"] if x.get("id") != wid]
+    _decided(w, "abgelehnt")
+    if undo:
+        _rejected[wid] = w
+        core.spawn(_finish_reject(w, WISH_UNDO_SEC))
+    else:
+        await _drop_wish_file(w)
+    save_wishes()
+    await push_wishes()
+
+async def undo_reject(wid):
+    w = _rejected.pop(wid, None)
+    if not w:
+        return
+    w.pop("rejected", None)
+    w.pop("drop_file", None)
+    _wish_outcomes.pop(wid, None)
+    # Wieder an den alten Platz: die Kennungen steigen in der Reihenfolge des Wuenschens
+    _state["wishes"] = sorted([*_state.get("wishes", []), w], key=lambda x: x.get("id", 0))
+    save_wishes()
+    await push_wishes()
+
+async def _finish_reject(w: dict, delay: float):
+    since = w.get("rejected")
+    await asyncio.sleep(delay)
+    # Zurueckgenommen — oder danach noch einmal abgelehnt (eigene Frist)?
+    if _rejected.get(w["id"]) is not w or w.get("rejected") != since:
+        return
+    del _rejected[w["id"]]
+    save_wishes()
+    await _drop_wish_file(w)
+
+async def _drop_wish_file(w: dict):
+    """Datei eines abgelehnten Wunsches in den Papierkorb — aber nur, was der
+    Wunsch selbst heruntergeladen hat, nie einen Titel aus der eigenen Sammlung,
+    einen, der schon vorher da war, oder einen, den noch jemand braucht."""
+    p = w.get("path")
+    if not p or w.get("from_library") or w.get("keep_file") or not w.get("drop_file", True):
+        return
+    if any(t.get("path") == p for t in [*_state.get("queue", []), *_state.get("wishes", [])]):
+        return
+    if not os.path.exists(p):
+        return
+    if await asyncio.get_running_loop().run_in_executor(None, library._move_to_trash, p):
+        _state["library"] = [lt for lt in _state["library"] if lt.get("path") != p]
+        store.save_library()
+        await core.push_library()
+    else:
+        print(f"[wishes] konnte {p} nicht in den Papierkorb verschieben", flush=True)
+
+async def retry_wish(wid):
+    """Fehlgeschlagenen Wunsch noch einmal versuchen."""
+    w = next((x for x in _state.get("wishes", []) if x.get("id") == wid), None)
+    if not w or w.get("status") != "fehler":
+        return
+    p = w.get("path")
+    if p and os.path.exists(p):
+        w["status"], w["error"] = "bereit", ""
+    elif p and (grund := await _missing_text(p)).endswith("nicht erreichbar"):
+        w["error"] = grund          # Platte fehlt noch: neu laden hilft nicht
+    elif w.get("url"):
+        w["status"], w["error"], w["path"] = "neu", "", None
+        core.spawn(_process_wish(w))
+    save_wishes()
+    await push_wishes()
+
+def decided_wishes() -> list[dict]:
+    """Erledigte Wuensche dieses Abends, neueste zuerst, mit Stand fuer den DJ."""
+    seit = time.time() - _WISH_PLAYED_WINDOW
+    out = []
+    for wid, o in _wish_outcomes.items():
+        if o.get("at", 0) < seit:
+            continue
+        st = _guest_wish_status(wid) or {}
+        state = st.get("state", "")
+        if state == "rejected" and o["state"] != "abgelehnt":
+            state = "removed"       # angenommen, dann aus der Warteschlange genommen
+        out.append({**st, "state": state, "names": o.get("names", []), "decided_at": o.get("at", 0)})
+    return sorted(out, key=lambda x: x["decided_at"], reverse=True)
 
 def _guest_wish_status(wid: int) -> dict | None:
     """Stand eines Wunsches aus Sicht des Gastes. Keine Pfade, keine IPs."""
@@ -289,7 +429,7 @@ async def _process_wish(wish: dict):
     vorher = {lt.get("path") for lt in _state.get("library", [])} | \
              {h.get("path") for h in _state.get("history", [])}
     try:
-        path = await download.run_download(wish["url"], _state.get("wish_format", "mp3-best"))
+        path = await download.run_download(wish["url"], "mp3-best")
     except Exception as e:
         _set("fehler", error=str(e)[:120]); await push_wishes(); return
 
@@ -302,12 +442,18 @@ async def _process_wish(wish: dict):
         _set("fehler", error=grund[:250]); await push_wishes(); return
 
     _set("analysiert", path=path, keep_file=path in vorher)
+    # Waehrend des Ladens abgelehnt: die Datei gleich wieder wegraeumen
+    if wish.get("rejected") and wish["id"] not in _rejected:
+        await _drop_wish_file(wish)
+        return
     await push_wishes()
     try:
         await media._enrich_track(path, force=True)
     except Exception:
         pass          # ohne BPM/LUFS ist er trotzdem spielbar
     _set("bereit", path=path)
+    if wish.get("rejected") and wish["id"] not in _rejected:
+        await _drop_wish_file(wish)      # beim Analysieren war die Datei noch gesperrt
     await push_wishes()
 
 remote_app = FastAPI()
@@ -942,6 +1088,18 @@ async def _start_remote_server(requester: WebSocket):
     if _remote_server is not None:
         await core.broadcast(_remote_status_msg())
         return
+    # Den Port selbst belegen: uvicorn beendet sich sonst bei belegtem Port per
+    # sys.exit — das riss das ganze Backend mit, die App reagierte nicht mehr.
+    sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+    try:
+        sock.bind(("0.0.0.0", _remote_port))
+    except OSError as e:
+        sock.close()
+        print(f"[remote] Port {_remote_port} nicht verfügbar: {e}", flush=True)
+        await core.broadcast(_remote_status_msg(
+            error=f"Port {_remote_port} benutzt gerade ein anderes Programm. "
+                  "Dieses beenden und hier noch einmal einschalten."))
+        return
     try:
         ip = _get_local_ip()
         config = uvicorn.Config(remote_app, host="0.0.0.0", port=_remote_port, log_level="warning")
@@ -951,12 +1109,11 @@ async def _start_remote_server(requester: WebSocket):
         async def _serve_task():
             global _remote_server
             try:
-                await server.serve()
-            except OSError as e:
-                print(f"[remote] Port {_remote_port} nicht verfügbar: {e}", flush=True)
-            except Exception as e:
+                await server.serve(sockets=[sock])
+            except (Exception, SystemExit) as e:
                 print(f"[remote] serve Fehler: {e}", flush=True)
             finally:
+                sock.close()
                 if _remote_server is server:
                     _remote_server = None
                     try:
@@ -968,9 +1125,8 @@ async def _start_remote_server(requester: WebSocket):
         # Kurz warten bis uvicorn den Port gebunden hat
         await asyncio.sleep(0.3)
         if _remote_server is None:
-            # Startup fehlgeschlagen (z.B. Port belegt)
             try:
-                await requester.send_text(json.dumps(_remote_status_msg(error=f"Port {_remote_port} nicht verfügbar")))
+                await requester.send_text(json.dumps(_remote_status_msg(error="Der Server ließ sich nicht starten (siehe Protokoll)")))
             except Exception:
                 pass
             return

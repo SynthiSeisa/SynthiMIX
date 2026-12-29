@@ -3,7 +3,7 @@
   import { untrack, onMount } from 'svelte'
   import { keyCompat } from '../lib/keys.js'
   import KeyChip from './KeyChip.svelte'
-  import { library, playerState, nowPlaying, queue, waveform, waveformNext, settings, playMode, send, autoMixEnabled, appSettings, introSkipPaths, skipNextCrossfade, livePositionMs, beatGrids, waveformThird, mixNowRequest, requestWaveform, requestOnsetRef } from '../stores/ws.js'
+  import { library, playerState, nowPlaying, queue, waveform, waveformNext, settings, playMode, send, autoMixEnabled, appSettings, introSkipPaths, skipNextCrossfade, livePositionMs, beatGrids, waveformThird, mixNowRequest, playerCommand, askFile, requestWaveform, requestOnsetRef } from '../stores/ws.js'
   import { createSync, glideRate, barAlignedStart, snapToPhrase, swapEligible, bassSwapPlan, meetRate, barLen, tempoMatch, posOf, setPosSource } from '../lib/beatsync.js'
   import { createAudible } from '../lib/audiblepos.js'
   import Waveform from './Waveform.svelte'
@@ -1046,6 +1046,7 @@
 
     loadedUrl = url
     waitForNext = false
+    driveAway = null; _resumeAt = 0
 
     if (wasPlaying && cf > 0 && !forceImmediate) {
       cfCancelled = false
@@ -1214,6 +1215,22 @@
     return _computeNext(get(queue), get(playerState).current_idx, get(playMode), shufflePickPath)
   }
 
+  // Von Hand weiter (Knopf, N, Medientaste, Handy): "Titel wiederholen" gilt nur
+  // fuer das Ende von selbst — sonst kaeme man aus dem Titel nicht mehr heraus.
+  function skipNext() {
+    const pm = get(playMode)
+    const n = _computeNext(get(queue), get(playerState).current_idx,
+                           pm.repeat === 1 ? { ...pm, repeat: 0 } : pm, shufflePickPath)
+    if (n >= 0) send({ type: 'play_at', index: n })
+  }
+  let _cmdSeen = null
+  $effect(() => {
+    const c = $playerCommand
+    if (!c || c === _cmdSeen) return
+    _cmdSeen = c
+    untrack(() => c.cmd === 'next' ? skipNext() : c.cmd === 'prev' ? prevTrack() : playPrev())
+  })
+
   // ── Auto-crossfade ─────────────────────────────────────────────────────────
   function _checkCrossfade(pos) {
     // Auch nicht, solange eine von Hand gestartete Ueberblendung noch laeuft —
@@ -1222,7 +1239,7 @@
     // Nicht waehrend der Pause-Blende: der alte Titel laeuft dort noch ein
     // paar hundert Millisekunden — frueher startete genau dann ein neuer
     // Uebergang, und der naechste Titel spielte nach dem Pausieren weiter.
-    if (!get(playerState).playing || zoneDragging) return
+    if (!get(playerState).playing || zoneDragging || driveAway) return
     // Nach einem Uebergang den neuen Titel erst ein paar Sekunden laufen
     // lassen — nie zwei Uebergaenge direkt hintereinander (Ueberspringen)
     if (performance.now() - _cfDoneAt < 8000) return
@@ -1488,13 +1505,23 @@
 
   function _silenceAndStop(el) {
     const gn = getGainNode(el)
+    const src = el.getAttribute('src')
     if (gn && audioCtx) {
       gn.gain.cancelScheduledValues(audioCtx.currentTime)
       gn.gain.setValueAtTime(gn.gain.value, audioCtx.currentTime)
       gn.gain.setTargetAtTime(0, audioCtx.currentTime, 0.015)
     }
     el.volume = 0
-    setTimeout(() => {
+    const stop = () => {
+      // Inzwischen ein neuer Titel auf dem Deck? Nur die Blende aufheben — sonst
+      // blieb der Titel nach einer kaputten Datei stumm.
+      if (el.getAttribute('src') !== src) {
+        if (gn) { 
+          const l = el === elA ? lufsA : lufsB
+          gn.gain.cancelScheduledValues(audioCtx?.currentTime ?? 0); gn.gain.value = l > -90 ? normFactor(l) : 1
+        }
+        return
+      }
       try { el.pause() } catch {}
       el.playbackRate = 1
       el.removeAttribute('src')
@@ -1502,7 +1529,9 @@
       const eq = eqOf(el)
       if (eq) { eq.gain.cancelScheduledValues(audioCtx?.currentTime ?? 0); eq.gain.value = 0 }
       _resetDeck(el)
-    }, 80)
+    }
+    if (el.error) stop()          // gibt ohnehin keinen Ton: nichts auszublenden
+    else setTimeout(stop, 80)
   }
 
   function _finishCrossfade(nextIdx, nextUrl, nextPath) {
@@ -1550,7 +1579,10 @@
   function onLoadedMetadata(e) {
     if (e.target !== cur()) return
     durMs = (e.target.duration ?? 0) * 1000
-    send({ type: 'position_update', position_ms: 0, duration_ms: Math.floor(durMs) })
+    if (badPaths.delete(e.target.dataset.path)) badVersion++      // geht wieder
+    const from = _resumeAt; _resumeAt = 0
+    if (from > 0) { e.target.currentTime = from / 1000; posMs = from }
+    send({ type: 'position_update', position_ms: Math.floor(from), duration_ms: Math.floor(durMs) })
     if ($playerState.playing) e.target.play().catch(() => {})
   }
 
@@ -1618,35 +1650,120 @@
     _noticeTimer = setTimeout(() => playerNotice = '', 10000)
   }
 
-  function onMediaError(e) {
+  // Musikplatte weg (Stecker locker, Netzlaufwerk getrennt): frueher raste die
+  // App in Sekunden durch die ganze Warteschlange, hakte alles als gespielt ab
+  // und blieb still. Jetzt wartet sie und macht an derselben Stelle weiter.
+  let driveAway = $state(null)        // { path, where, pos, deck }
+  let _resumeAt = 0
+
+  async function onMediaError(e) {
     const el = e.target
     const path = el.dataset.path
     if (!el.getAttribute('src') || !path) return        // absichtlich geleert
+    const onDeck = el === cur()
+    const pos = onDeck ? Math.max(posMs, (el.currentTime || 0) * 1000) : 0
+    const r = await askFile(path, onDeck && pos < 3000)
+    if (el.dataset.path !== path || !el.error) return   // inzwischen laeuft etwas anderes
+    if (r.state === 'platte') _driveGone(el, path, pos, r.where)
+    else _skipBroken(el, path)
+  }
+
+  // Haengt die Platte nur, meldet der Browser keinen Fehler — der Titel bleibt
+  // einfach stehen. Nach 3 s ohne Fortschritt nachsehen, woran es liegt.
+  $effect(() => {
+    if (!$playerState.playing || driveAway) return
+    let last = -1, still = 0
+    const iv = setInterval(async () => {
+      const el = cur(), path = el?.dataset.path
+      if (!el || !path || el.paused || el.ended || el.error || !el.getAttribute('src')) { still = 0; return }
+      still = el.currentTime === last ? still + 1 : 0
+      last = el.currentTime
+      if (still !== 3) return
+      const pos = last * 1000
+      const r = await askFile(path)
+      if (r.state === 'platte' && !driveAway && cur() === el && el.dataset.path === path && el.currentTime === last)
+        _driveGone(el, path, pos, r.where)
+    }, 1000)
+    return () => clearInterval(iv)
+  })
+
+  function _driveGone(el, path, pos, where) {
+    if (el === alt() && cfActive) {
+      _abortCrossfadeInto(el)
+    } else if (el === cur() && cfRaf !== null) {
+      // Von Hand gemischt: der alte Titel spielt noch und bleibt drauf
+      const old = _backToOldDeck(el)
+      const i = get(queue).findIndex(t => t.path === old?.dataset.path)
+      if (i >= 0) send({ type: 'play_at', index: i })
+    } else if (el !== cur()) return
+    driveAway = { path, where, pos, deck: el === cur() }
+  }
+
+  $effect(() => {
+    const d = driveAway
+    if (!d) return
+    let busy = false
+    const iv = setInterval(async () => {
+      if (busy) return
+      busy = true
+      const r = await askFile(d.path)
+      busy = false
+      if (driveAway !== d || r.state === 'platte') return
+      driveAway = null
+      badPaths.clear(); badVersion++
+      const el = cur()
+      if (!d.deck || el?.dataset.path !== d.path) return
+      if (r.state === 'weg') { _skipBroken(el, d.path); return }
+      _notice('Musik ist wieder da')
+      const i = get(playerState).current_idx
+      if (d.pos < 3000 && get(playerState).playing && get(queue)[i]?.path === d.path) {
+        // War noch gar nicht richtig dran: neu starten, dann zaehlt er als gespielt
+        loadedUrl = ''; skipNextCrossfade.set(true)
+        send({ type: 'play_at', index: i })
+        return
+      }
+      _resumeAt = d.pos
+      el.src = loadedUrl; el.load()
+      if (get(playerState).playing) { el.volume = volume / 100; el.play().catch(() => {}) }
+    }, 1500)
+    return () => clearInterval(iv)
+  })
+
+  // Automatischer Crossfade in eine Datei, die nicht spielt: abbrechen, der
+  // aktuelle Titel laeuft weiter; der naechste Versuch nimmt den Titel danach.
+  function _abortCrossfadeInto(el) {
+    if (cfTimer) { clearInterval(cfTimer); cfTimer = null }
+    cfCancelled = true; cfActive = false; cfNextIdx = -1; cancelSync()
+    resetAllBass()
+    const c = cur(); if (c) c.volume = volume / 100
+    _silenceAndStop(el)
+  }
+
+  // Manueller Mix in eine Datei, die nicht spielt: der alte Titel spielt noch
+  // und bekommt die volle Lautstaerke zurueck.
+  function _backToOldDeck(el) {
+    clearTimeout(cfRaf); cfRaf = null; cfRafActive = false
+    const old = alt()
+    which = which === 'A' ? 'B' : 'A'
+    if (old) { old.volume = volume / 100; loadedUrl = old.getAttribute('src') ?? '' }
+    _silenceAndStop(el)
+    return old
+  }
+
+  function _skipBroken(el, path) {
     badPaths.add(path); badVersion++
     const name = path.split(/[\\/]/).pop()
     _notice(`„${name}" lässt sich nicht abspielen — übersprungen`)
     console.warn('[player] nicht abspielbar:', path, el.error)
 
     if (el === alt() && cfActive) {
-      // Automatischer Crossfade in die kaputte Datei: abbrechen, der aktuelle
-      // Titel laeuft weiter; der naechste Versuch nimmt den Titel danach.
-      if (cfTimer) { clearInterval(cfTimer); cfTimer = null }
-      cfCancelled = true; cfActive = false; cfNextIdx = -1; cancelSync()
-      resetAllBass()
-      const c = cur(); if (c) c.volume = volume / 100
-      _silenceAndStop(el)
+      _abortCrossfadeInto(el)
       return
     }
     if (el !== cur()) return
 
     if (cfRaf !== null) {
-      // Manueller Mix in die kaputte Datei: der alte Titel spielt noch und
-      // bekommt die volle Lautstaerke zurueck, dann weiter zum naechsten.
-      clearTimeout(cfRaf); cfRaf = null; cfRafActive = false
-      const old = alt()
-      which = which === 'A' ? 'B' : 'A'
-      if (old) { old.volume = volume / 100; loadedUrl = old.getAttribute('src') ?? '' }
-      _silenceAndStop(el)
+      _backToOldDeck(el)
       const nxt = _nextIdx()
       if (nxt >= 0) send({ type: 'play_at', index: nxt })
       return
@@ -1661,14 +1778,17 @@
     }
   }
 
+  function prevTrack() {
+    const i = get(playerState).current_idx - 1
+    if (i >= 0) send({ type: 'play_at', index: i })
+  }
+
   function playPrev() {
     const el = cur()
     if (el && el.currentTime > 3) {
       el.currentTime = 0; posMs = 0
       send({ type: 'seek', position_ms: 0 })
-    } else {
-      send({ type: 'play_prev' })
-    }
+    } else prevTrack()
   }
 
   function seek(e) {
@@ -1745,6 +1865,14 @@
 <audio bind:this={elB} ontimeupdate={onTimeUpdate} onloadedmetadata={onLoadedMetadata} onended={onEnded} onerror={onMediaError}></audio>
 
 <div class="player">
+  {#if driveAway}
+    <div class="drive-away" role="alert">
+      <i class="ti ti-plug-connected-x" aria-hidden="true"></i>
+      <span><b>{driveAway.where || 'Die Musikplatte'} ist nicht erreichbar.</b>
+        {driveAway.deck ? 'Stecker prüfen – die Musik läuft danach von selbst an derselben Stelle weiter.'
+                        : 'Der nächste Titel liegt dort. Stecker prüfen, solange der jetzige noch läuft.'}</span>
+    </div>
+  {/if}
   <div class="player-row" style="--player-h:{Math.max(centerH, deckH)}px">
 
     <!-- Cover und Transport-Knoepfe teilen sich eine Spalte: spart die eigene Knopfzeile -->
@@ -1762,7 +1890,7 @@
                 title={$playerState.playing ? 'Pause' : 'Abspielen'} aria-label={$playerState.playing ? 'Pause' : 'Abspielen'}>
           <i class="ti {$playerState.playing ? 'ti-player-pause-filled' : 'ti-player-play-filled'}"></i>
         </button>
-        <button class="btn btn-icon btn-sm" onclick={() => { const n = _nextIdx(); if (n >= 0) send({ type: 'play_at', index: n }) }}
+        <button class="btn btn-icon btn-sm" onclick={skipNext}
                 title="Weiter" aria-label="Weiter"><i class="ti ti-player-track-next"></i></button>
       </div>
     </div>
@@ -1771,7 +1899,7 @@
       <!-- Eine Zeile: Titel links, Tonart/BPM/Zeit rechtsbuendig. Die Zeile
            darunter faellt weg, die Waveform bekommt den Platz -->
       <div class="track-info">
-        <span class="title" title={$nowPlaying?.title ?? ''}>{$nowPlaying?.title ?? '—'}{#if $nowPlaying?.artist && !($nowPlaying.title ?? '').toLowerCase().includes($nowPlaying.artist.toLowerCase())}<span class="artist"> · {$nowPlaying.artist}</span>{/if}</span>
+        <span class="title" title={$nowPlaying?.title ?? ''}>{$nowPlaying?.title ?? '—'}{#if $nowPlaying?.artist && !($nowPlaying.title ?? '').toLowerCase().includes($nowPlaying.artist.toLowerCase())}<span class="artist">&nbsp;· {$nowPlaying.artist}</span>{/if}</span>
         <span class="meta">
           {#if playerNotice}<span class="lufs-warn" role="status"><i class="ti ti-alert-triangle"></i> {playerNotice}</span>{/if}
           {#if curKey}<KeyChip key={curKey.key} src={curKey.key_src} />{/if}
@@ -1883,6 +2011,12 @@
                 letter-spacing: .04em; color: var(--c-accent-tx); padding: 0 6px; border-radius: var(--r-s);
                 border: 1px solid color-mix(in srgb, var(--c-accent) 50%, transparent); }
   .player { display: flex; flex-direction: column; padding: var(--sp-3) var(--sp-4) var(--sp-2); background: var(--c-bg); flex-shrink: 0; }
+  .drive-away {
+    display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3); border-radius: var(--r-m);
+    background: var(--c-red-bg); color: var(--c-red-tx); font-size: var(--fs-body);
+  }
+  .drive-away .ti { font-size: 20px; flex-shrink: 0; }
   .player-row { display: flex; align-items: flex-start; gap: var(--sp-4); }
 
   .deck { display: flex; flex-direction: column; align-items: center; gap: 6px; flex-shrink: 0; }

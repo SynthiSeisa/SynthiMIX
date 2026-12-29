@@ -5,7 +5,6 @@ rekordbox: Rechtsklick auf eine Playlist → "Playlist exportieren" schreibt
 eine .m3u8 mit den Dateipfaden; Datei → Importieren → Playlist liest eine.
 """
 import asyncio
-import json
 import os
 import re
 from pathlib import Path

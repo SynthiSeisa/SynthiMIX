@@ -68,7 +68,10 @@ def load_queue():
     if isinstance(raw, list):
         raw = {"items": raw, "current_idx": 0, "position_ms": 0}
     items = raw.get("items", [])
-    valid = [it for it in items if it.get("path") and os.path.exists(it["path"])]
+    # Ist nur die Platte noch nicht angesteckt, bleiben ihre Titel stehen —
+    # sonst war nach dem Start die ganze Warteschlange weg.
+    from . import library
+    valid = [it for it in items if it.get("path") and library.file_state(it["path"])[0] != "weg"]
     for it in valid:
         if it.get("title"):
             it["title"] = _fix_mojibake(it["title"])

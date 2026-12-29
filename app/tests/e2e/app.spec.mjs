@@ -290,3 +290,25 @@ test('Lange Warteschlange zeichnet nur sichtbare Zeilen', async () => {
   await expect(page.locator('.queue-list .row .title', { hasText: /^Titel 7[0-9]{2}$/ }).first()).toBeVisible()
   await resetQueue(2)
 })
+
+test('Musikwuensche liegen neben der Warteschlange, nach Zustand gruppiert', async () => {
+  await stores(`
+    m.settingsOpen.set(false)
+    const lib = read(m.library)
+    m.wishes.set([
+      { id: 1, title: 'Alpha', status: 'bereit', path: lib[0].path, names: ['Anna'], count: 3, created_at: Date.now() / 1000 - 720 },
+      { id: 2, title: 'Laedt', status: 'laedt', names: [], count: 1, created_at: Date.now() / 1000 },
+      { id: 3, title: 'Kaputt', status: 'fehler', error: 'Laufwerk Q: ist nicht erreichbar', count: 1, created_at: Date.now() / 1000 },
+    ])`)
+  const tabs = page.locator('.queue-header [role=tab]')
+  await tabs.nth(1).click()
+  const panel = page.locator('.wishes')
+  await expect(panel.locator('.w')).toHaveCount(3)
+  await expect(panel.locator('.w').first()).toContainText('vor 12 min')
+  await expect(panel.getByRole('button', { name: 'Als Nächster' })).toHaveCount(1)
+  await expect(panel.getByRole('button', { name: 'Nochmal' })).toHaveCount(1)
+  await expect(page.locator('.play-btn, [aria-label="Abspielen"], [aria-label="Pause"]').first()).toBeVisible()   // Musik bleibt bedienbar
+  await panel.locator('[role=tab]').first().click()
+  await expect(panel).toHaveCount(0)
+  await stores(`m.wishes.set([])`)
+})

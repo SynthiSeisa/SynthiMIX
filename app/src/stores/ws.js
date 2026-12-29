@@ -80,6 +80,8 @@ export const fpcalcInstalling    = writable(false)
 export const fpcalcInstallError  = writable(null)
 export const wishes              = writable([])   // Musikwuensche der Gaeste
 export const wishesOpen          = writable(false) // Wunschliste offen (Titelleiste, Hinweis-Leiste)
+export const wishesDone          = writable([])   // erledigte Wuensche dieses Abends samt Stand
+export const wishCovers          = writable({})   // Wunsch-ID -> Bild (data:) oder null
 export const wishesLoaded        = writable(false) // erste Wunschliste vom Backend da
 // Release-Notes aller Versionen (von GitHub, offline aus dem Cache): [{tag, name, date, body}]
 export const changelog           = writable(null)
@@ -92,6 +94,10 @@ export const followTracks        = writable({})   // url -> { ts, items: [{t, s}
 export const channelPlan         = writable(null)
 // "Jetzt mischen" von der Fernbedienung: Zeitstempel der Anforderung
 export const mixNowRequest       = writable(0)
+// "Weiter"/"Zurueck" von Tasten, Medientasten und Fernbedienung: der Player
+// entscheidet, welcher Titel kommt (Zufall, Wiederholen, kaputte Dateien).
+export const playerCommand       = writable(null)
+export function playerCmd(cmd) { playerCommand.set({ cmd }) }
 // Eigener Store: im settings-Store landen nur volume/crossfade_s, dort kam der
 // Wert nie an — der Schalter stand in 1.4.2 dadurch immer auf aus.
 export const ytdlpAutoupdate     = writable(true)
@@ -152,6 +158,7 @@ export const loudnormTp = writable(-1.5)
 export const scanRecursive      = writable(true)
 export const autoRemovePlayed   = writable(false)
 export const backendLogs        = writable([])
+export const logFolder = writable('')   // Ordner der Protokolldatei
 export const analyzeProgress    = writable(null)  // null | { done, total }
 export const livePositionMs     = writable(0)      // live-updated aus Player.svelte (nicht vom Backend)
 export const skipNextCrossfade  = writable(false)  // set true before any user-initiated play_at/play_now
@@ -173,6 +180,17 @@ export const undoAction = writable(null)
 let _noteTimer = null, _undoTimer = null
 let _wishWarned = ''
 const _trashWarned = new Set()      // Laufwerke, fuer die schon gewarnt wurde
+// Den Player interessiert, warum eine Datei nicht spielt: kaputt, weg oder die
+// ganze Platte? Keine Antwort in 3 s heisst: die Platte haengt.
+const _fileAsks = new Map()
+export function askFile(path, notPlayed = false) {
+  return new Promise(resolve => {
+    const done = (r) => { clearTimeout(t); if (_fileAsks.get(path) === done) _fileAsks.delete(path); resolve(r) }
+    const t = setTimeout(() => done({ state: 'platte', where: '' }), 3000)
+    _fileAsks.set(path, done)
+    send({ type: 'check_file', path, not_played: notPlayed })
+  })
+}
 export function notify(text, { undo = null, ms = 7000 } = {}) {
   scanStatus.set(text)
   clearTimeout(_noteTimer); clearTimeout(_undoTimer)
@@ -521,11 +539,12 @@ function connect() {
         }
         break
       }
-      case 'logs': backendLogs.set(msg.lines ?? []); break
+      case 'logs': backendLogs.set(msg.lines ?? []); logFolder.set(msg.folder ?? ''); break
       case 'notes': notes.set(msg.text ?? ''); break
       case 'favorites': favorites.set(msg.items ?? []); break
       case 'remote_status': {
         remoteStatus.set(msg)
+        if (msg.error) notify(`Fernbedienung/Wünsche: ${msg.error}`, { ms: 15000 })
         // Gedruckter Wunsch-Code zeigt auf eine andere IP: einmal je Adresse melden
         const key = msg.wish_host + '>' + msg.ip
         if (wishHostMismatch(msg) && key !== _wishWarned) {
@@ -562,10 +581,14 @@ function connect() {
       case 'fpcalc_install_done':     fpcalcInstalling.set(false); break
       case 'fpcalc_install_error':    fpcalcInstalling.set(false); fpcalcInstallError.set(msg.text ?? 'Fehler'); break
       case 'wishes':                  wishes.set(msg.items || []); wishesLoaded.set(true); break
+      case 'wishes_done':             wishesDone.set(msg.items || []); break
+      case 'wish_cover':              wishCovers.update(c => ({ ...c, [msg.id]: msg.art ?? null })); break
       case 'changelog':               changelog.set(msg.items || []); break
       case 'followed':                followed.set(msg.items || []); followedChannels.set(msg.channels || []); break
       case 'follow_tracks':           followTracks.update(m => ({ ...m, [msg.url]: { ts: msg.ts, items: msg.items ?? null } })); break
       case 'mix_now':                 mixNowRequest.set(Date.now()); break
+      case 'player_cmd':              playerCmd(msg.cmd); break
+      case 'file_state':              _fileAsks.get(msg.path)?.(msg); break
       case 'channel_plan':
         planChecks.update(l => l.filter(c => c.url !== msg.src))
         channelPlan.set(msg)

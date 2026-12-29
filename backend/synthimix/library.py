@@ -313,6 +313,41 @@ def _really_gone(folder: str, recursive: bool = True) -> tuple[list[dict], bool]
             gone += 1
     return out, not (gone >= _GONE_MASS and gone > inside / 2)
 
+def file_state(path: str) -> tuple[str, str]:
+    """Warum laesst sich ein Titel nicht abspielen? → (Zustand, Ort).
+    "da": Datei ist vorhanden (dann ist sie kaputt), "weg": nur diese Datei
+    fehlt, "platte": das Laufwerk oder der ganze Musikordner ist nicht da."""
+    if os.path.exists(path):
+        return "da", ""
+    drive = os.path.splitdrive(path)[0]
+    if drive and not os.path.exists(drive + os.sep):
+        return "platte", "Laufwerk " + drive
+    for f in [*_state.get("watched_folders", []), _state.get("download_dir")]:
+        if f and _path_in_folder(path, f, True) and not os.path.isdir(f):
+            return "platte", "Ordner " + f
+    return "weg", ""
+
+def undo_play(path: str) -> bool:
+    """Ein eben gestarteter Titel lief gar nicht: nicht als gespielt zaehlen."""
+    q, ci = _state["queue"], _state["current_idx"]
+    qt = q[ci] if 0 <= ci < len(q) else {}
+    if qt.get("path") != path or not qt.get("played"):
+        return False
+    qt["played"] = False
+    qt["play_count"] = max(0, qt.get("play_count", 0) - 1)
+    qt.pop("played_at", None)
+    for lt in _state["library"]:
+        if lt.get("path") == path:
+            lt["play_count"] = max(0, lt.get("play_count", 0) - 1)
+            break
+    log = _state["play_log"]
+    if log and log[0].get("path") == path:
+        log.pop(0)
+        store.save_play_log()
+    store.save_queue()
+    store.schedule_save()
+    return True
+
 def _drop_entries(entries: list[dict]) -> int:
     """Eintraege aus der Bibliothek nehmen. Wurde die Datei nur verschoben oder
     umbenannt (gleiche Datei-Kennung an anderem Ort), wandern Messwerte und
