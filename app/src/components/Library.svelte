@@ -1,14 +1,15 @@
 <script>
   import EmptyState from './EmptyState.svelte'
-  import { columnsToHide } from '../lib/columns.js'
+  import { columnsToHide, squeeze } from '../lib/columns.js'
   import { onMount, untrack, tick } from 'svelte'
-  import { askConfirm, library, queue, scanStatus, playlists, send, normalizeProgress, dlHistory, playlistContent, playlistRenamed, appSettings, downloadTree, downloadTreeLoaded, skipNextCrossfade, analyzeProgress, selectionOwner, favorites, trackIdentified, acoustidApiKey, openSettings, connected, qualityScan, revealPath, excludedFolders, watchedFolders, downloadDir, startQualityBatch, startVideoScan, playlistImported, openSetLoudness, importPlaylistFile, playlistFolders, playlistFolderResult, undoAction, runUndo, notify } from '../stores/ws.js'
+  import { askConfirm, library, queue, scanStatus, playlists, send, normalizeProgress, dlHistory, playlistContent, playlistRenamed, appSettings, downloadTree, downloadTreeLoaded, skipNextCrossfade, analyzeProgress, selectionOwner, favorites, trackIdentified, acoustidApiKey, openSettings, connected, qualityScan, revealPath, excludedFolders, watchedFolders, downloadDir, startQualityBatch, startVideoScan, playlistImported, openSetLoudness, importPlaylistFile, playlistFolders, playlistFolderResult, undoAction, runUndo, notify, settingsOpen } from '../stores/ws.js'
   import BetterVersionDialog from './BetterVersionDialog.svelte'
   import { keySortValue } from '../lib/keys.js'
   import { rawIndexAt, rangePaths, edgeScroll, isSweepMove } from '../lib/sweepselect.js'
   import { startFileDrag, startPlaylistDrag, draggingPlaylist, ownDrag, hasFiles, droppedPaths } from '../lib/fileDrag.js'
   import KeyChip from './KeyChip.svelte'
   import { density } from '../lib/prefs.js'
+  import { scrollBehavior } from '../lib/motion.js'
   import DuplicateScanDialog from './DuplicateScanDialog.svelte'
   import GenreDialog from './GenreDialog.svelte'
   import TitleDialog from './TitleDialog.svelte'
@@ -122,6 +123,19 @@
     try { localStorage.setItem('navSeen', JSON.stringify(navSeen)) } catch {}
   }
   const navNew = (key, n) => (navSeen[key] === undefined ? 0 : Math.max(0, n - navSeen[key]))
+  // Grau ist der Normalfall. Orange nur, wenn es mehr sind als beim letzten
+  // Programmlauf — sonst leuchtet eine alte Zahl wochenlang wie eine Warnung.
+  const _navBefore = (() => { try { return JSON.parse(localStorage.getItem('navLast') || '{}') } catch { return {} } })()
+  const navFresh = (key, n) => _navBefore[key] !== undefined && n > _navBefore[key]
+  let _navLast = { ..._navBefore }, _navLastTimer = null
+  function rememberNav(dupes, quality) {
+    clearTimeout(_navLastTimer)
+    // Erst wenn die Zahlen ruhig stehen: beim Einlesen wachsen sie von 0 an
+    _navLastTimer = setTimeout(() => {
+      _navLast = { dupes, quality }
+      try { localStorage.setItem('navLast', JSON.stringify(_navLast)) } catch {}
+    }, 8000)
+  }
 
   function selectNav(mode) {
     // Der Nav-Eintrag zeigt immer die ganze Bibliothek; Ordner und Playlisten
@@ -288,7 +302,7 @@
   function jumpLetter(kind, letter) {
     const tree = document.querySelector('.nav-tree')
     const target = tree?.querySelector(`[data-az="${kind}:${letter.toLowerCase()}"]`)
-    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (target) target.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
   }
 
   // ── Duplicate scope tracking ──────────────────────────────────────────────
@@ -1113,6 +1127,8 @@
   // ab, waehrend daneben Platz leer blieb). Zusatzbreite nur fuer die Anzeige,
   // die eingestellte Spaltenbreite bleibt.
   let titleExtra = $state(0)
+  let artistExtra = $state(0)   // nur negativ: Kuenstler gibt bei wenig Platz etwas ab
+  const colExtra = (k) => k === 'title' ? titleExtra : k === 'artist' ? artistExtra : 0
   function fitTitle() {
     if (!_colHeaderEl || !_rowsEl) return
     // Platz messen: alles ausser den Spalten selbst (Rand, Zusatzspalten) ist fest
@@ -1126,11 +1142,13 @@
     if (!cols.some(c => c.key === 'title')) { if (titleExtra) titleExtra = 0; return }
     let sum = 0
     for (const ch of _colHeaderEl.children) sum += ch.offsetWidth
-    const natural = sum - titleExtra
+    const natural = sum - titleExtra - (cols.some(c => c.key === 'artist') ? artistExtra : 0)
     const avail = Math.min(_rowsEl.clientWidth, _colHeaderEl.clientWidth)
-    // Reicht auch das Ausblenden nicht ganz, gibt die Titelspalte etwas ab (nie unter 150 px)
-    const ex = Math.max(colAuto ? Math.min(0, 150 - colWidths.title) : 0, Math.floor(avail - natural))
-    if (ex !== titleExtra) titleExtra = ex
+    // Reicht auch das Ausblenden nicht ganz, geben Titel und Kuenstler etwas ab
+    const gap = Math.floor(avail - natural)
+    const s = gap < 0 && colAuto ? squeeze(cols.map(c => c.key), colWidths, -gap) : { title: Math.max(0, gap), artist: 0 }
+    if (s.title !== titleExtra) titleExtra = s.title
+    if (s.artist !== artistExtra) artistExtra = s.artist
   }
   $effect(() => {
     if (!_rowsEl || !_colHeaderEl) return
@@ -1513,6 +1531,7 @@
     untrack(() => {
       if (navMode === 'duplicates' || navSeen.dupes === undefined || d < navSeen.dupes) markNavSeen('dupes', d)
       if (navMode === 'quality' || navSeen.quality === undefined || q < navSeen.quality) markNavSeen('quality', q)
+      rememberNav(d, q)
     })
   })
   $effect(() => {
@@ -1758,7 +1777,7 @@
   }
   function libKey(e) {
     // Strg+F: ins Suchfeld — auch wenn gerade ein anderes Feld den Fokus hat
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !e.target?.closest?.('.dlg, .queue')) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !$settingsOpen && !e.target?.closest?.('.dlg, .queue')) {
       e.preventDefault()
       _searchEl?.focus(); _searchEl?.select()
       return
@@ -1869,7 +1888,7 @@
                 title="{globalDupes.groups.length} Songs liegen mehrfach vor ({globalDupes.all.size} Dateien)">
           <i class="ti ti-copy t-ico t-ico-warn" aria-hidden="true"></i>
           <span class="t-name">Duplikate</span>
-          {#if navNew('dupes', globalDupes.groups.length)}<span class="t-count t-new" title="seit dem letzten Besuch dazugekommen">+{navNew('dupes', globalDupes.groups.length)}</span>{/if}
+          {#if navNew('dupes', globalDupes.groups.length)}<span class="t-count t-new" class:fresh={navFresh('dupes', globalDupes.groups.length)} title="seit dem letzten Besuch dazugekommen">+{navNew('dupes', globalDupes.groups.length)}</span>{/if}
         </button>
       {/if}
       {#if qualityInfo.map.size > 0 || navMode === 'quality'}
@@ -1877,7 +1896,7 @@
                 title="Titel mit schlechter Qualität: Musikvideo-Versionen, niedrige Bitrate, hochgerechnete Dateien">
           <i class="ti ti-alert-triangle t-ico t-ico-warn" aria-hidden="true"></i>
           <span class="t-name">Qualität</span>
-          {#if navNew('quality', qualityInfo.map.size)}<span class="t-count t-new" title="seit dem letzten Besuch dazugekommen">+{navNew('quality', qualityInfo.map.size)}</span>{/if}
+          {#if navNew('quality', qualityInfo.map.size)}<span class="t-count t-new" class:fresh={navFresh('quality', qualityInfo.map.size)} title="seit dem letzten Besuch dazugekommen">+{navNew('quality', qualityInfo.map.size)}</span>{/if}
         </button>
       {/if}
       <div class="nav-sep nav-sep-top"></div>
@@ -1937,7 +1956,6 @@
          onclick={() => toggleSection('quick')}
          onkeydown={(e) => e.key === 'Enter' && toggleSection('quick')}>
       <i class="ti ti-chevron-right t-chevron" class:open={secQuickOpen} aria-hidden="true"></i>
-      <i class="ti ti-star t-sec-ico" aria-hidden="true"></i>
       <span class="t-sec-label">Schnellzugriff</span>
       <span class="row-act" title="Ordner zum Schnellzugriff hinzufügen" aria-label="Ordner hinzufügen" role="button" tabindex="0"
             onclick={addQuickFolder}
@@ -1958,7 +1976,6 @@
          onclick={() => toggleSection('dirs')}
          onkeydown={(e) => e.key === 'Enter' && toggleSection('dirs')}>
       <i class="ti ti-chevron-right t-chevron" class:open={secDirsOpen} aria-hidden="true"></i>
-      <i class="ti ti-folder t-sec-ico" aria-hidden="true"></i>
       <span class="t-sec-label">Musikordner</span>
       <span class="row-act" role="button" tabindex="0"
             title="{refreshTarget ? 'Geöffneten Ordner' : 'Alle Musikordner'} aktualisieren (F5): neue Dateien aufnehmen, geänderte Titel und Tags neu lesen, gelöschte entfernen"
@@ -1990,7 +2007,6 @@
          ondragleave={() => { plImportDrag = false; dragOverPlFolder = null }}
          ondrop={(e) => { if (!dropOnPlFolder(e, '')) dropPlaylistFile(e) }}>
       <i class="ti ti-chevron-right t-chevron" class:open={secPlaylistOpen} aria-hidden="true"></i>
-      <i class="ti ti-list t-sec-ico" aria-hidden="true"></i>
       <span class="t-sec-label">Playlisten</span>
       <span class="t-count">{zahl(filteredPlaylists.length, $playlists.length)}</span>
       <span class="row-act" title="Playlist aus rekordbox einlesen (.m3u8) — in rekordbox: Rechtsklick auf die Playlist → Playlist exportieren. Die Datei lässt sich auch hierher ziehen." aria-label="Playlist aus rekordbox einlesen" role="button" tabindex="0"
@@ -2096,7 +2112,6 @@
     <!-- 4. COMPUTER (Laufwerke) -->
     <button class="t-sec-hdr" onclick={() => toggleSection('fs')}>
       <i class="ti ti-chevron-right t-chevron" class:open={secFsOpen} aria-hidden="true"></i>
-      <i class="ti ti-device-desktop t-sec-ico" aria-hidden="true"></i>
       <span class="t-sec-label">Computer</span>
     </button>
     {#if secFsOpen && fsReady}
@@ -2110,7 +2125,6 @@
          onclick={() => toggleSection('filter')}
          onkeydown={(e) => e.key === 'Enter' && toggleSection('filter')}>
       <i class="ti ti-chevron-right t-chevron" class:open={secFilterOpen || !!navQ} aria-hidden="true"></i>
-      <i class="ti ti-tags t-sec-ico" aria-hidden="true"></i>
       <span class="t-sec-label">Filter</span>
     </div>
     {#if secFilterOpen || navQ}
@@ -2250,13 +2264,6 @@
         <input class="field search" type="search" placeholder="Titel, Künstler, Ordner oder Tonart…"
           bind:value={search} bind:this={_searchEl} aria-label="Bibliothek durchsuchen (Strg+F)" title="Strg+F · Pfeil nach unten geht in die Liste" />
       </div>
-      {#if navMode === 'all' && globalDupes.hidden.size > 0}
-        <button class="btn btn-ghost btn-sm dupe-hint" onclick={() => hideDupesAuto = !hideDupesAuto}
-                title={hideDupesAuto ? 'Schlechtere Kopien doppelter Songs sind ausgeblendet. Klicken zeigt sie.' : 'Klicken blendet die schlechteren Kopien wieder aus.'}>
-          <i class="ti ti-copy"></i>
-          {#if hideDupesAuto}{globalDupes.hidden.size} Kopien ausgeblendet · <u>zeigen</u>{:else}<u>{globalDupes.hidden.size} Kopien ausblenden</u>{/if}
-        </button>
-      {/if}
       <span class="tb-spacer"></span>
       {#if navMode.startsWith('playlist:')}
         {@const activePlPath = navMode.slice(9)}
@@ -2361,7 +2368,7 @@
           <button
             data-col={col.key}
             class="col-btn {ci === 0 || TEXT_COLS.has(col.key) ? 'col-first' : ''} {sortCol === col.key && sortShown ? 'sort-active' : ''}"
-            style="width:{colWidths[col.key] + (col.key === 'title' ? titleExtra : 0)}px;flex-shrink:0;{ci === 0 ? 'text-align:left' : ''};position:relative"
+            style="width:{colWidths[col.key] + colExtra(col.key)}px;flex-shrink:0;{ci === 0 ? 'text-align:left' : ''};position:relative"
             draggable="true"
             ondragstart={(e) => onColDragStart(e, col.key)}
             ondragover={(e) => onColDragOver(e, col.key)}
@@ -2380,7 +2387,7 @@
       <div class="col-picker-area">
         <button class="btn btn-icon btn-sm" class:is-active={colPickerOpen} onclick={(e) => { e.stopPropagation(); colPickerOpen = !colPickerOpen }} title="Spalten wählen" aria-label="Spalten wählen"><i class="ti ti-columns-3"></i></button>
         {#if colPickerOpen}
-          <div class="col-picker-menu" role="menu">
+          <div class="col-picker-menu fade-in" role="menu">
             {#each ALL_COL_DEFS as c}
               {#if c.key !== 'title'}
                 <label class="col-picker-item" onclick={(e) => e.stopPropagation()}>
@@ -2488,7 +2495,7 @@
                       {#if (track.play_count ?? 0) > 0}<span class="pc-badge">×{track.play_count}</span>{/if}
                     </span>
                   {:else if col.key === 'artist'}
-                    <span class="cell c-artist" class:from-title={!track.artist && !!at.artist} style="width:{colWidths.artist}px"
+                    <span class="cell c-artist" class:from-title={!track.artist && !!at.artist} style="width:{colWidths.artist + artistExtra}px"
                           title={!track.artist && at.artist ? `${at.artist} — aus dem Titel gelesen, in der Datei steht kein Künstler. Rechtsklick → „Titel aufräumen…“ schreibt ihn hinein.` : at.artist}>{at.artist}</span>
                   {:else if col.key === 'album'}
                     <span class="cell c-folder" style="width:{colWidths.album}px" title={track.album || ''}>{track.album || ''}</span>
@@ -2548,6 +2555,10 @@
         {/if}
       {:else}
         <span class="lf-count">{filtered.length} Titel</span>
+        {#if navMode === 'all' && globalDupes.hidden.size > 0}
+          <button class="lf-link dupe-hint" onclick={() => hideDupesAuto = !hideDupesAuto}
+                  title={hideDupesAuto ? 'Schlechtere Kopien doppelter Songs sind ausgeblendet. Klicken zeigt sie.' : 'Klicken blendet die schlechteren Kopien wieder aus.'}>{#if hideDupesAuto}{globalDupes.hidden.size} Kopien zeigen{:else}{globalDupes.hidden.size} Kopien ausblenden{/if}</button>
+        {/if}
       {/if}
       <span class="lf-spacer"></span>
       {#if $scanStatus}
@@ -2964,10 +2975,9 @@
   .t-sec-hdr:hover { color: var(--c-tx1); }
   .t-sec-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .t-chevron { font-size: 13px; flex-shrink: 0; transition: transform .15s; }
-  .t-sec-ico { font-size: 14px; opacity: .75; flex-shrink: 0; }
   .t-sub-hdr { padding-left: 22px; text-transform: none; letter-spacing: 0; font-size: var(--fs-body); font-weight: 600; }
   .t-dir { cursor: pointer; }
-  .t-tog { width: 16px; height: 16px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  .t-tog { width: 24px; height: 100%; margin: 0 -4px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
            color: var(--c-tx4); border-radius: var(--r-s); }
   .t-tog:hover { color: var(--c-tx1); background: var(--c-hover); }
   .t-chevron.open { transform: rotate(90deg); }
@@ -2985,8 +2995,8 @@
      Unsichtbar bis zum Hover, per Tastatur erreichbar. */
   .row-act {
     display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
-    width: 24px; height: 24px; border-radius: var(--r-s);
-    color: var(--c-tx4); font-size: 14px; cursor: pointer; opacity: 0;
+    width: 28px; height: 28px; border-radius: var(--r-s);
+    color: var(--c-tx3); font-size: 16px; cursor: pointer; opacity: 0;
     transition: opacity .12s, background .12s, color .12s;
   }
   .t-child:hover .row-act, .t-sec-hdr:hover .row-act,
@@ -2995,7 +3005,8 @@
   .row-act.is-on { color: var(--c-accent-tx); }
   .row-act-danger:hover { background: var(--c-red-bg); color: var(--c-red-tx); }
   /* Im Abschnittskopf immer sichtbar, aber zurueckhaltend */
-  .t-sec-hdr .row-act { opacity: .8; width: 20px; }
+  .t-sec-hdr .row-act { opacity: 1; }
+  .t-sec-hdr:has(.row-act) { padding-right: 2px; }
   .t-sec-hdr:has(.row-act + .row-act) { gap: 4px; letter-spacing: .04em; }
   .t-sec-hdr .row-act + .row-act { margin-left: -4px; }
 
@@ -3094,8 +3105,6 @@
   .search { width: 100%; padding-left: 32px; }
   .tb-count { font-size: var(--fs-sm); color: var(--c-tx4); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .tb-spacer { flex: 1; }
-  .dupe-hint { color: var(--c-tx3); font-weight: 400; }
-  .dupe-hint u { text-underline-offset: 2px; }
   .dupe-info {
     display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; flex-shrink: 0;
     padding: var(--sp-2) var(--sp-3); background: var(--c-act-bg); border-bottom: 1px solid var(--c-br1);
@@ -3105,8 +3114,6 @@
   .quality-info .btn-group { flex-wrap: wrap; }
   .q-n { font-variant-numeric: tabular-nums; opacity: .8; margin-left: 2px; }
   .q-scan { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--c-tx3); font-size: var(--fs-sm); }
-  .spinner { display: inline-block; animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
   /* Warn-Spalte der Qualitaets-Ansicht: Titel beginnen buendig, Grund beim Draufzeigen */
   .q-col { width: 70px; flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding-left: 2px; }
   .q-icon { width: 20px; display: flex; justify-content: center; }
@@ -3163,13 +3170,14 @@
     height: 30px; padding: 0 var(--sp-3); border-top: 1px solid var(--c-br1);
     font-size: var(--fs-sm); color: var(--c-tx4); background: var(--c-bg2);
   }
+  .lf-count, .lf-link { white-space: nowrap; flex-shrink: 0; }
   .lf-count { font-variant-numeric: tabular-nums; }
   .lf-spacer { flex: 1; }
   .lf-link { border: none; background: none; color: var(--c-tx3); cursor: pointer; font: inherit; padding: 0 4px; text-decoration: underline; }
   .lf-link:hover { color: var(--c-tx1); }
   .lf-msg { color: var(--c-tx1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .lf-undo { flex-shrink: 0; }
-  .t-new { color: var(--c-warn-tx) !important; font-weight: 700; }
+  .t-new.fresh { color: var(--c-warn-tx); font-weight: 700; }
   .c-artist.from-title { font-style: italic; color: var(--c-tx4); }
   .sel-count { color: var(--c-accent-tx); font-weight: 600; }
 

@@ -196,8 +196,6 @@
   .chk { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--c-tx2); }
   .spacer { flex: 1; }
   .busy { display: flex; align-items: center; justify-content: center; gap: var(--sp-2); padding: var(--sp-5); color: var(--c-tx3); font-size: var(--fs-body); }
-  .spin { display: inline-block; animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
   .list { flex: 1; min-height: 0; overflow-y: auto; border: 1px solid var(--c-br1); border-radius: var(--r-m); }
   .it { display: flex; align-items: center; gap: var(--sp-2); padding: 4px var(--sp-3); border-bottom: 1px solid var(--c-br1); font-size: var(--fs-sm); min-height: 32px; }
   .it.head { position: sticky; top: 0; z-index: 1; background: var(--c-bg2); font-size: var(--fs-cap); font-weight: 700;

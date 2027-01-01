@@ -17,7 +17,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
 from synthimix.core import _state, clients
-from synthimix import automix, backup, beatgrid, channels, core, diagnose, download, keys, leftovers, library, media, net, quality, relocate, remote, search, setlist, store, tags, tools
+from synthimix import automix, backup, beatgrid, channels, core, diagnose, download, keys, leftovers, library, media, net, quality, queue_undo, relocate, remote, search, setlist, store, tags, tools
 
 # ── app ──────────────────────────────────────────────────────────────────────
 @asynccontextmanager
@@ -237,13 +237,21 @@ async def handle_message(ws: WebSocket, msg: dict):
                 await core.push_queue()
 
     elif t == "queue_remove":
-        idx = msg.get("index", -1)
-        if 0 <= idx < len(_state["queue"]):
-            _state["queue"].pop(idx)
-            if _state["current_idx"] >= idx:
-                _state["current_idx"] = max(-1, _state["current_idx"] - 1)
+        # Ein Titel (index) oder mehrere auf einmal (indices): ein Schritt fuers Rueckgaengig
+        idxs = msg.get("indices") or [msg.get("index", -1)]
+        idxs = sorted({i for i in idxs if isinstance(i, int) and 0 <= i < len(_state["queue"])}, reverse=True)
+        if idxs:
+            snap = queue_undo.before()
+            for idx in idxs:
+                _state["queue"].pop(idx)
+                if _state["current_idx"] >= idx:
+                    _state["current_idx"] = max(-1, _state["current_idx"] - 1)
             store.save_queue()
             await core.push_queue()  # carries current_idx — no push_player needed
+            await queue_undo.removed(snap)
+
+    elif t == "queue_undo":
+        await queue_undo.undo()
 
     elif t == "play_at":
         idx = msg.get("index", 0)
@@ -391,7 +399,16 @@ async def handle_message(ws: WebSocket, msg: dict):
                 track["played"]    = True
                 track["played_at"] = int(time.time())
                 track["play_count"] = track.get("play_count", 0) + 1
+                # Erster Start ueber "Abspielen" (Titel stand nach dem Programmstart
+                # bereit): zaehlt wie ein Doppelklick auch fuer "Zuletzt gespielt"
+                lt = next((x for x in _state["library"] if x.get("path") == track["path"]), None)
+                if lt is not None:
+                    lt["play_count"] = lt.get("play_count", 0) + 1
+                store._record_play(track["path"], track.get("title", ""), (lt or {}).get("artist", ""))
                 store.save_queue()
+                if lt is not None:
+                    store.save_library()
+                    await core.push_library()
                 await core.push_queue()
         await core.push_player()
 
@@ -953,6 +970,7 @@ async def handle_message(ws: WebSocket, msg: dict):
         await core.push_queue()
 
     elif t == "queue_remove_played":
+        snap = queue_undo.before()
         ci  = _state["current_idx"]
         cur_path = _state["queue"][ci]["path"] if 0 <= ci < len(_state["queue"]) else None
         _state["queue"] = [t for t in _state["queue"] if not t.get("played") or t.get("path") == cur_path]
@@ -964,8 +982,10 @@ async def handle_message(ws: WebSocket, msg: dict):
         store.save_queue()
         await core.push_queue()
         await core.push_player()
+        await queue_undo.removed(snap)
 
     elif t == "queue_remove_duplicates":
+        snap = queue_undo.before()
         ci = _state["current_idx"]
         cur_path = _state["queue"][ci]["path"] if 0 <= ci < len(_state["queue"]) else None
         seen_paths: set[str] = set()
@@ -988,6 +1008,7 @@ async def handle_message(ws: WebSocket, msg: dict):
         store.save_queue()
         await core.push_queue()
         await core.push_player()
+        await queue_undo.removed(snap)
 
     elif t == "set_auto_remove_played":
         _state["auto_remove_played"] = bool(msg.get("enabled", False))
@@ -1065,12 +1086,14 @@ async def handle_message(ws: WebSocket, msg: dict):
         await core.push_queue()
 
     elif t == "queue_clear":
+        snap = queue_undo.before()
         _state["queue"].clear()
         _state["current_idx"] = -1
         _state["playing"]     = False
         store.save_queue()
         await core.push_queue()
         await core.push_player()
+        await queue_undo.removed(snap)
 
     elif t == "set_shuffle":
         _state["shuffle"] = bool(msg.get("value", False))
@@ -1108,12 +1131,14 @@ async def handle_message(ws: WebSocket, msg: dict):
             await ws.send_text(json.dumps({"type": "playlists",
                                            "items": library._get_playlists()}))
             if msg.get("clear_after"):
+                snap = queue_undo.before()
                 _state["queue"] = []
                 _state["current_idx"] = -1
                 _state["playing"] = False
                 store.save_queue()
                 await core.push_queue()
                 await core.push_player()
+                await queue_undo.removed(snap)
 
     elif t == "load_playlist":
         pl_path = msg.get("path", "")

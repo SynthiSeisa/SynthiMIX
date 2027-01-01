@@ -1,7 +1,7 @@
 <script>
   import { get }    from 'svelte/store'
   import { onMount } from 'svelte'
-  import { connected, playerState, send, playerCmd, settingsOpen, setupOpen, appSettings, library, watchedFolders, wishesOpen } from './stores/ws.js'
+  import { connected, playerState, send, playerCmd, settingsOpen, setupOpen, appSettings, library, watchedFolders, wishesOpen, wishesOn, undoLast } from './stores/ws.js'
   import SetupWizard from './components/SetupWizard.svelte'
   import BackendNotice from './components/BackendNotice.svelte'
   import WishToast from './components/WishToast.svelte'
@@ -61,6 +61,9 @@
     })
   })
 
+  // Musikwuensche ausgeschaltet: zurueck zur Warteschlange
+  $effect(() => { if ($wishesOpen && !$wishesOn) wishesOpen.set(false) })
+
   function handleKey(e) {
     const tag = e.target?.tagName ?? ''
     if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return
@@ -98,6 +101,14 @@
           playerCmd('prev')
         }
         break
+      // Nach dem Zeichen, nicht der Taste: auf deutschen Tastaturen liegt Z auf KeyY
+      case 'KeyY':
+      case 'KeyZ':
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !get(settingsOpen)) {
+          e.preventDefault()
+          undoLast()
+        }
+        break
       case 'F11':
         e.preventDefault()
         window.electron?.toggleFullscreen?.()
@@ -123,6 +134,7 @@
 
   // ── Vertical splitter in right panel (Queue | Downloads) ─────────────────
   let dlCollapsed = $state(false)
+  let dlEmpty     = $state(true)  // nichts zu zeigen: nur die Suchzeile, der Platz gehoert der Warteschlange
   let queuePct    = $state(62)   // % of right panel height for queue
   function startVResize(e) {
     const root = e.currentTarget.parentElement
@@ -163,7 +175,7 @@
     <div class="pane-right">
 
       <!-- Queue -->
-      <div class="queue-pane" style="height: {dlCollapsed ? '100%' : queuePct + '%'}">
+      <div class="queue-pane" class:fill={dlEmpty && !dlCollapsed} style="height: {dlCollapsed ? '100%' : queuePct + '%'}">
         <!-- Die Warteschlange bleibt darunter bestehen (Zufall, Rollstand); die Wünsche liegen darüber -->
         <div class="queue-hold" inert={$wishesOpen}><Queue /></div>
         {#if $wishesOpen}<WishPanel />{/if}
@@ -171,14 +183,14 @@
 
       {#if !dlCollapsed}
         <!-- Vertical drag handle -->
-        <div class="v-handle" onmousedown={startVResize} role="separator" aria-orientation="horizontal">
+        <div class="v-handle" class:fixed={dlEmpty} onmousedown={(e) => { if (!dlEmpty) startVResize(e) }} role="separator" aria-orientation="horizontal">
           <span class="eyebrow dl-label"><i class="ti ti-download"></i> Downloads</span>
           <button class="btn btn-icon btn-sm" onclick={() => dlCollapsed = true} title="Zuklappen" aria-label="Downloads zuklappen"><i class="ti ti-chevron-down"></i></button>
         </div>
 
         <!-- Downloads -->
-        <div class="dl-pane" style="height: {100 - queuePct}%">
-          <Downloads />
+        <div class="dl-pane" style="height: {dlEmpty ? 'auto' : (100 - queuePct) + '%'}">
+          <Downloads bind:empty={dlEmpty} />
         </div>
       {:else}
         <!-- Collapsed: just show header to re-expand -->
@@ -395,6 +407,7 @@
     overflow: hidden;
     min-height: 0;
   }
+  .queue-pane.fill { flex: 1; }
 
   /* ── Vertical resize handle (also the download header) ────────────────── */
   .v-handle {
@@ -405,6 +418,8 @@
     cursor: row-resize; user-select: none;
   }
   .v-handle:hover { background: var(--c-hover); }
+  .v-handle.fixed { cursor: default; }
+  .v-handle.fixed:hover { background: var(--c-bg2); }
   .dl-label { flex: 1; display: inline-flex; align-items: center; gap: 6px; pointer-events: none; }
   .collapse-ico { font-size: 15px; color: var(--c-tx3); }
 

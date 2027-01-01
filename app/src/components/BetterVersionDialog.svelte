@@ -170,8 +170,6 @@
   .results { flex: 1; overflow-y: auto; min-height: 160px; }
   .hint { display: flex; align-items: center; justify-content: center; gap: var(--sp-2); padding: 32px var(--sp-5); text-align: center; font-size: var(--fs-body); color: var(--c-tx3); }
   .hint.small { padding: var(--sp-2); font-size: var(--fs-sm); }
-  .spin { display: inline-block; animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
   .result-row {
     display: flex; align-items: center; gap: var(--sp-3); width: 100%; text-align: left;
     padding: var(--sp-2) var(--sp-5); border: none; border-bottom: 1px solid var(--c-br1);

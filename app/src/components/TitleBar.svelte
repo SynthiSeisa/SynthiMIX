@@ -1,5 +1,5 @@
 <script>
-  import { settingsOpen, openSettings, send, backendLogs, logFolder, notes, wishes, toolUpdates, wishesOpen, scanStatus } from '../stores/ws.js'
+  import { settingsOpen, openSettings, send, backendLogs, logFolder, notes, wishes, toolUpdates, wishesOpen, wishesOn, scanStatus } from '../stores/ws.js'
   import { theme } from '../lib/prefs.js'
   const win = window.electron ?? {}
 
@@ -148,7 +148,7 @@
               onclick={() => { logOpen = !logOpen; notesOpen = false }}
               title="Protokoll (für die Fehlersuche)" aria-label="Protokoll"><i class="ti ti-terminal-2"></i></button>
       {#if logOpen}
-        <div class="pop log-panel">
+        <div class="pop fade-in log-panel">
           <div class="pop-hdr">
             <span class="eyebrow">Protokoll</span>
             <input class="pop-input" bind:value={logFilter} placeholder="Filter&#8230;" aria-label="Log filtern" />
@@ -176,7 +176,7 @@
               onclick={() => { notesOpen = !notesOpen; logOpen = false }}
               title="Notizblock" aria-label="Notizblock"><i class="ti ti-notes"></i></button>
       {#if notesOpen}
-        <div class="pop notes-panel">
+        <div class="pop fade-in notes-panel">
           <div class="pop-hdr">
             <span class="eyebrow">Notizblock</span>
             <span class="pop-status">{notesSaved ? 'gespeichert' : 'speichert&#8230;'}</span>
@@ -193,10 +193,12 @@
             title={isDark ? 'Helles Theme' : 'Dunkles Theme'} aria-label="Theme umschalten">
       <i class="ti {isDark ? 'ti-sun' : 'ti-moon'}"></i>
     </button>
+    {#if $wishesOn}
     <button class="btn btn-sm tb-txt has-badge" class:is-active={$wishesOpen} aria-pressed={$wishesOpen} onclick={() => wishesOpen.update(v => !v)}
             title="Musikw&#252;nsche der G&#228;ste" aria-label="Musikwünsche">
       <i class="ti ti-music"></i><span class="tb-lbl">Wünsche</span>{#if offeneWuensche}<span class="badge">{offeneWuensche}</span>{/if}
     </button>
+    {/if}
     <button class="btn btn-sm tb-txt has-badge" onclick={() => updTab ? openSettings(updTab) : settingsOpen.set(true)}
             title={updTitle ? 'Einstellungen · ' + updTitle : 'Einstellungen'} aria-label="Einstellungen">
       <i class="ti ti-settings"></i><span class="tb-lbl">Einstellungen</span>{#if updTab}<span class="dot"></span>{/if}
@@ -210,8 +212,8 @@
 </div>
 
 {#if updateVersion && !updateDismissed}
-  <div class="upd-overlay" onclick={() => updateDismissed = true} role="dialog">
-    <div class="upd-dialog" onclick={(e) => e.stopPropagation()}>
+  <div class="upd-overlay fade-in" onclick={() => updateDismissed = true} role="dialog">
+    <div class="upd-dialog rise-in" onclick={(e) => e.stopPropagation()}>
       <div class="upd-icon">{#if updateReady}&#8679;{:else if updateDownloading}&#8595;{:else}&#8679;{/if}</div>
       <div class="upd-body">
         {#if updateReady}

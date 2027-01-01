@@ -161,8 +161,6 @@
   .check-txt { font-size: var(--fs-sm); color: var(--c-tx3); font-variant-numeric: tabular-nums; }
   .check-bar { height: 3px; border-radius: 2px; background: var(--c-br2); overflow: hidden; margin-top: 2px; }
   .check-bar span { display: block; height: 100%; background: var(--c-accent); transition: width .25s; }
-  .spin { animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
   .facts {
     display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 12px; border-radius: var(--r-m);
     background: var(--c-bg2); border: 1px solid var(--c-br2); font-size: var(--fs-body); color: var(--c-tx3);

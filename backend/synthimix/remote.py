@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from pathlib import Path
 from typing import Any
 from .core import _state
-from . import core, download, keys, library, media, search, store
+from . import core, download, keys, library, media, queue_undo, search, store
 
 # Nachrichten der Fernbedienung laufen durch denselben Verteiler wie die
 # der App; main.py traegt ihn beim Import ein.
@@ -835,6 +835,7 @@ async def remote_ws_endpoint(websocket: WebSocket):
                     if not (0 <= idx < len(q) and q[idx].get("path") == path):
                         idx = next((i for i, t in enumerate(q) if t.get("path") == path), -1)
                 if 0 <= idx < len(q):
+                    snap = queue_undo.before()
                     q.pop(idx)
                     # Wie im Fenster (main.py "queue_remove"): auch beim laufenden
                     # Titel eins zurueck, damit "naechster" (Index + 1) der Titel
@@ -843,6 +844,7 @@ async def remote_ws_endpoint(websocket: WebSocket):
                     if idx <= ci: _state["current_idx"] = max(-1, ci - 1)
                     store.save_queue()
                     await core.push_queue()
+                    await queue_undo.removed(snap)
             elif t == "queue_append":
                 path = msg.get("path", "")
                 lib = _state.get("library", [])

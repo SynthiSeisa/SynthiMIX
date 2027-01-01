@@ -228,8 +228,6 @@
   .st { width: 18px; flex-shrink: 0; text-align: center; }
   .ok { color: var(--c-green-tx); }
   .bad { color: var(--c-red-tx); }
-  .spin { display: inline-block; animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
   .foot { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3) var(--sp-5) var(--sp-4); border-top: 1px solid var(--c-br1); }
   .foot .dlg-actions { margin: 0; }
 </style>

@@ -1,4 +1,4 @@
-import { writable, get } from 'svelte/store'
+import { writable, derived, get } from 'svelte/store'
 import { wishHostMismatch } from '../lib/wishhost.js'
 
 export const connected   = writable(false)
@@ -177,6 +177,8 @@ export function importPlaylistFile(path) {
 // Kurze Meldung in der Fussleiste der Bibliothek, wahlweise mit "Rueckgaengig".
 // undoAction: { label, run } oder null — verschwindet nach ein paar Sekunden.
 export const undoAction = writable(null)
+// Zuletzt aus der Warteschlange entfernt / zurueckgeholt: { count, title, undo, at }
+export const queueNote = writable(null)
 let _noteTimer = null, _undoTimer = null
 let _wishWarned = ''
 const _trashWarned = new Set()      // Laufwerke, fuer die schon gewarnt wurde
@@ -194,7 +196,7 @@ export function askFile(path, notPlayed = false) {
 export function notify(text, { undo = null, ms = 7000 } = {}) {
   scanStatus.set(text)
   clearTimeout(_noteTimer); clearTimeout(_undoTimer)
-  undoAction.set(undo ? { label: 'Rückgängig', run: undo } : null)
+  undoAction.set(undo ? { label: 'Rückgängig', run: undo, at: Date.now() } : null)
   _noteTimer = setTimeout(() => scanStatus.set(''), undo ? Math.max(ms, 10000) : ms)
   if (undo) _undoTimer = setTimeout(() => undoAction.set(null), Math.max(ms, 10000))
 }
@@ -203,12 +205,21 @@ export function runUndo() {
   undoAction.set(null)
   if (u) u.run()
 }
+// Strg+Z: nimmt zurueck, was zuletzt passiert ist — in der Bibliothek (solange
+// dort "Rückgängig" steht) oder in der Warteschlange.
+export function undoLast() {
+  const u = get(undoAction), q = get(queueNote)
+  if (u && !(q?.at > u.at)) runUndo()
+  else send({ type: 'queue_undo' })
+}
 export const playlistFolders = writable([])   // Ordner fuer Playlisten (Namen, eine Ebene)
 export const playlistFolderResult = writable(null)   // Antwort auf playlist_folder_* / playlist_set_folder
 export const playlistRenamed = writable(null) // Antwort auf rename_playlist / follow_rename
 export const selectionOwner  = writable('')   // '' | 'library' | 'queue' — only one panel may have a selection at a time
 export const notes           = writable('')   // free-text scratchpad, persisted on the backend
 export const remoteStatus      = writable(null)  // null | {running, ip, port, url, error}
+// Musikwuensche eingeschaltet (und der Server laeuft)? Sonst ist von ihnen nichts zu sehen
+export const wishesOn = derived(remoteStatus, s => !!s?.running && (s.services?.wishes ?? true))
 export const remoteAutostart   = writable(false)
 
 // ── appSettings — persisted in localStorage ───────────────────────────────────
@@ -300,13 +311,21 @@ function connect() {
         queue.set(msg.items)
         if (msg.current_idx !== undefined)
           playerState.update(s => ({ ...s, current_idx: msg.current_idx }))
+        // Nach dem Programmstart: den markierten Titel oben bereitstellen. Vorher
+        // war der Player leer, und "Abspielen" lief ohne Ton.
+        if (!get(nowPlaying) && msg.items[msg.current_idx]) nowPlaying.set({ ...msg.items[msg.current_idx] })
         break
+      case 'queue_removed':  queueNote.set({ ...msg, undo: true, at: Date.now() }); break
+      case 'queue_restored': queueNote.set({ ...msg, undo: false, at: Date.now() }); break
       case 'player_state':
         playerState.set(msg.state)
         playMode.update(pm => ({
           shuffle: msg.state.shuffle ?? pm.shuffle,
           repeat:  msg.state.repeat  ?? pm.repeat,
         }))
+        // "Abspielen" ohne gewaehlten Titel (z. B. Playlist frisch geladen): oben anfangen
+        if (msg.state.playing && msg.state.current_idx < 0 && !get(nowPlaying) && get(queue).length)
+          send({ type: 'play_at', index: 0 })
         break
       case 'now_playing':   nowPlaying.set(msg.track); break
       case 'downloads':     downloads.set(msg.items); break

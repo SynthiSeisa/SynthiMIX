@@ -1,7 +1,6 @@
 <script>
   // Oben ein Farbband: Intro (bis introMark), Mix (die Zonen), Outro (ab
-  // outroMark). bandLabels=false: nur die Streifen (z. B. waehrend die untere
-  // Waveform beim Uebergang hochwaechst und sich streckt)
+  // outroMark). bandLabels=false: nur die Streifen (ohne Schrift)
   let { data = [], position = 0, onclick, introStart = 0, introEnd = -1, outroStart = -1, outroEnd = -1, height = 36, loading = false,
         dragZone = null, onzonedrag = null, zoneTitle = '',
         bandLabels = true, introMark = -1, outroMark = -1 } = $props()
@@ -132,7 +131,8 @@
     // In echten Bildschirm-Pixeln zeichnen (Windows-Skalierung 125/150 %),
     // sonst wird alles unscharf hochgerechnet. w/H bleiben CSS-Pixel.
     const dpr = window.devicePixelRatio || 1
-    const w = canvas.offsetWidth, H = canvas.offsetHeight
+    // Genaue Hoehe: beim Uebergang waechst das Feld stufenlos
+    const w = canvas.offsetWidth, H = canvas.getBoundingClientRect().height
     if (w === 0 || H === 0) return
     const W = Math.round(w * dpr), HH = Math.round(H * dpr)
     if (canvas.width !== W) canvas.width = W

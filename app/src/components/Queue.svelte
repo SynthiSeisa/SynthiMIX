@@ -2,10 +2,11 @@
   import EmptyState from './EmptyState.svelte'
   import { get } from 'svelte/store'
   import { keyCompat } from '../lib/keys.js'
+  import { scrollBehavior } from '../lib/motion.js'
   import PaneTabs from './PaneTabs.svelte'
   import KeyChip from './KeyChip.svelte'
   import { startFileDrag, ownDrag, hasFiles, droppedPaths } from '../lib/fileDrag.js'
-  import { queue, playerState, library, playlists, playMode, send, automixStatus, introSkipPaths, settings, appSettings, skipNextCrossfade, autoRemovePlayed, livePositionMs, selectionOwner, radioEnabled, radioStatus, harmonicResult } from '../stores/ws.js'
+  import { queue, playerState, library, playlists, playMode, send, automixStatus, introSkipPaths, settings, appSettings, skipNextCrossfade, autoRemovePlayed, livePositionMs, selectionOwner, radioEnabled, radioStatus, harmonicResult, queueNote } from '../stores/ws.js'
 
   // Tonart kommt aus der Bibliothek: Queue-Eintraege entstehen an vielen Stellen
   // und tragen sie nicht selbst mit.
@@ -325,11 +326,22 @@
 
   function removeSelected() {
     if (qSelected.size === 0) return
-    // Remove from highest index to lowest to preserve indices
-    const idxs = [...qSelected].sort((a, b) => b - a)
-    idxs.forEach(i => send({ type: 'queue_remove', index: i }))
+    // In einer Nachricht: ein Schritt fuers Rueckgaengig
+    send({ type: 'queue_remove', indices: [...qSelected] })
     qSelected = new Set()
   }
+
+  // Entfernt: kurz melden und "Rückgängig" anbieten (Strg+Z geht auch danach noch)
+  let undoNote = $state(null)
+  $effect(() => {
+    const n = $queueNote
+    if (!n || Date.now() - n.at > 10000) return
+    const what = n.count === 1 ? `„${n.title}“` : `${n.count} Titel`
+    undoNote = n.undo ? { text: `${what} entfernt`, undo: true }
+      : { text: n.count ? `${what} zurückgeholt` : 'Nichts zum Zurückholen', undo: false }
+    const t = setTimeout(() => undoNote = null, n.undo ? 10000 : 4000)
+    return () => clearTimeout(t)
+  })
 
   let qListEl = $state(null)
 
@@ -362,6 +374,9 @@
   const virt = $derived($queue.length > VIRT_MIN)
   const qStart = $derived(virt ? Math.max(0, Math.floor(qScrollTop / qRowH) - VIRT_BUF) : 0)
   const qEnd   = $derived(virt ? Math.min($queue.length, Math.ceil((qScrollTop + qViewH) / qRowH) + VIRT_BUF) : $queue.length)
+  // Die laufende Zeile ist 12 px hoeher (siehe .row.active) — auch wenn sie nicht gezeichnet ist
+  const qExtraTop = $derived($playerState.current_idx >= 0 && $playerState.current_idx < qStart ? 12 : 0)
+  const qExtraEnd = $derived($playerState.current_idx >= qEnd ? 12 : 0)
   const qVisible = $derived(virt ? $queue.slice(qStart, qEnd) : $queue)
   function onQScroll() {
     if (!qListEl) return
@@ -374,7 +389,7 @@
   $effect(() => {
     // Zeilenhoehe einmal messen (haengt von der Dichte ab)
     void $queue.length
-    const r = qListEl?.querySelector('.row')
+    const r = qListEl?.querySelector('.row:not(.active)')   // die laufende Zeile ist hoeher
     if (r && r.offsetHeight > 0) qRowH = r.offsetHeight
   })
 
@@ -396,7 +411,7 @@
     if (!row && !(virt && ci >= 0)) return
     // Bei langer Liste ist die aktive Zeile evtl. gar nicht gezeichnet
     const top = row ? row.offsetTop - qListEl.offsetTop : ci * qRowH
-    if (Math.abs(qListEl.scrollTop - top) > 4) { _selfScrollUntil = Date.now() + 1200; qListEl.scrollTo({ top, behavior: 'smooth' }) }
+    if (Math.abs(qListEl.scrollTop - top) > 4) { _selfScrollUntil = Date.now() + 1200; qListEl.scrollTo({ top, behavior: scrollBehavior() }) }
   }
 
   $effect(() => {
@@ -658,7 +673,7 @@
   {/if}
 
   <!-- Track list -->
-  <div class="queue-list" bind:this={qListEl} onscroll={onQScroll} onwheel={userActed} ontouchmove={userActed} onpointerdown={userActed} onkeydown={userActed}
+  <div class="queue-list" class:virt bind:this={qListEl} onscroll={onQScroll} onwheel={userActed} ontouchmove={userActed} onpointerdown={userActed} onkeydown={userActed}
        onpointerenter={() => { qHover = true }} onpointerleave={() => { qHover = false; userActed() }}>
     {#if $queue.length === 0}
       <EmptyState icon="ti-playlist" title="Die Warteschlange ist leer"
@@ -666,7 +681,7 @@
                   action={$playlists.length ? 'Playlist öffnen' : ''} actionIcon="ti-playlist-add"
                   onaction={() => { if (!showMenu) toggleMenu(); showPlaylists = true }} />
     {:else}
-      {#if qStart > 0}<div class="q-spacer" style="height:{qStart * qRowH}px"></div>{/if}
+      {#if qStart > 0}<div class="q-spacer" style="height:{qStart * qRowH + qExtraTop}px"></div>{/if}
       {#each qVisible as track, j}
         {@const i = qStart + j}
         {@const active = i === $playerState.current_idx}
@@ -727,7 +742,7 @@
                   title="Aus der Warteschlange entfernen" aria-label="Aus der Warteschlange entfernen"><i class="ti ti-x"></i></button>
         </div>
       {/each}
-      {#if qEnd < $queue.length}<div class="q-spacer" style="height:{($queue.length - qEnd) * qRowH}px"></div>{/if}
+      {#if qEnd < $queue.length}<div class="q-spacer" style="height:{($queue.length - qEnd) * qRowH + qExtraEnd}px"></div>{/if}
       <!-- drop zone after last item -->
       <div class="row-drop-end {dragOver === $queue.length ? 'drop-before' : ''}"
            ondragover={(e) => { if (dragFrom !== null) { e.preventDefault(); dragOver = $queue.length } }}
@@ -736,6 +751,15 @@
     {/if}
   </div>
 </div>
+
+{#if undoNote}
+  <div class="q-undo rise-in" role="status">
+    <span class="q-undo-text" title={undoNote.text}>{undoNote.text}</span>
+    {#if undoNote.undo}
+      <button class="btn btn-sm" onclick={() => send({ type: 'queue_undo' })} title="Strg+Z"><i class="ti ti-arrow-back-up"></i> Rückgängig</button>
+    {/if}
+  </div>
+{/if}
 
 {#if plNameDialog}
 <div class="dlg-overlay" onclick={() => plNameDialog = false} role="dialog">
@@ -768,7 +792,7 @@
 <div class="dlg-overlay" onclick={() => dlgClearPending = false} role="dialog">
   <div class="dlg" onclick={(e) => e.stopPropagation()}>
     <div class="dlg-title">Warteschlange leeren?</div>
-    <div class="dlg-hint">Alle {$queue.length} Titel werden entfernt.</div>
+    <div class="dlg-hint">Alle {$queue.length} Titel werden entfernt. Mit „Rückgängig“ holst du sie zurück.</div>
     <div class="dlg-actions">
       <button class="btn" onclick={() => dlgClearPending = false}>Abbrechen</button>
       <button class="btn btn-danger"
@@ -810,6 +834,15 @@
 
 <style>
   .queue-outer { flex: 1; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+  .q-undo {
+    position: absolute; left: 0; right: 0; bottom: var(--sp-3); width: fit-content; margin: 0 auto; z-index: 20;
+    display: flex; align-items: center; gap: var(--sp-3); max-width: calc(100% - 2 * var(--sp-3));
+    padding: 6px 6px 6px var(--sp-3); border-radius: var(--r-m);
+    background: var(--c-bg5); border: 1px solid var(--c-br3); box-shadow: 0 8px 24px rgba(0,0,0,.45);
+    font-size: var(--fs-body); color: var(--c-tx1);
+  }
+  .q-undo-text { min-width: 0; padding: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .q-undo .btn { flex-shrink: 0; }
   .queue-outer.drag-over { box-shadow: inset 0 0 0 2px var(--c-accent); }
 
   /* ── Kopf: Restzeit und Ende gross, Werkzeuge rechts ─────────────────── */
@@ -854,6 +887,9 @@
 
   /* ── Liste ───────────────────────────────────────────────────────────── */
   .queue-list { flex: 1; overflow-y: auto; }
+  /* Nur sichtbare Zeilen gezeichnet: der Browser will beim Scrollen die erste Zeile
+     festhalten und schob die Liste bei jedem Nachzeichnen weiter — bis ans Ende */
+  .queue-list.virt { overflow-anchor: none; }
   .empty { padding: 40px var(--sp-4); text-align: center; color: var(--c-tx4); font-size: var(--fs-body); }
 
   .row {

@@ -1,5 +1,4 @@
 <script>
-  import EmptyState from './EmptyState.svelte'
   import { untrack } from 'svelte'
   import { startFileDrag } from '../lib/fileDrag.js'
   import { downloads, searchResults, send, openSettings, videoCheckPending, followed, followedChannels } from '../stores/ws.js'
@@ -176,6 +175,11 @@
   }
 
   $effect(() => { if ($searchResults) searching = false })
+
+  // Nichts geladen, keine Suche offen: App.svelte macht den Bereich dann klein
+  let { empty = $bindable(true) } = $props()
+  const idle = $derived(groups.length === 0 && !searching && !$searchResults)
+  $effect(() => { empty = idle })
 </script>
 
 <svelte:window
@@ -187,7 +191,7 @@
   <div class="top">
     <div class="input-row">
       <input class="field url-input" type="text"
-        placeholder="Link oder Songname"
+        placeholder={idle ? 'Songname oder Link (YouTube, Spotify …)' : 'Link oder Songname'}
         aria-label="YouTube-Link, Playlist oder Songname"
         title="YouTube-Link, Playlist oder Songname — Enter"
         bind:value={input} onkeydown={handleKey} onfocus={onUrlFocus} onpaste={onUrlPaste} />
@@ -270,10 +274,7 @@
     {/if}
   </div>
   <div class="list">
-    {#if groups.length === 0 && !searching && !$searchResults}
-      <EmptyState icon="ti-download" title="Noch keine Downloads"
-                  text="Oben einen Link von YouTube, Spotify oder SoundCloud einfügen. Oder einen Songnamen eingeben und suchen." />
-    {:else}
+    {#if !idle}
       {#each groups as g (g.session_id)}
         {@const s      = g.hdr}
         {@const isPlay = g.tracks.length > 0}
@@ -505,6 +506,4 @@
   .track-errmsg { flex: 1; min-width: 0; font-size: var(--fs-sm); color: var(--c-red-tx); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .track-acts { display: flex; gap: 2px; flex-shrink: 0; }
 
-  .spinner { display: inline-block; animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
 </style>

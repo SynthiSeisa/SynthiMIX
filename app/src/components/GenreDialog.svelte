@@ -249,8 +249,6 @@
   .rule select.set { color: var(--c-tx1); font-weight: 600; }
   .busy { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-5) 0; justify-content: center; font-size: var(--fs-body); color: var(--c-tx3); }
   .busy progress { width: 160px; }
-  .spin { display: inline-block; animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
   .list { flex: 1; min-height: 0; overflow-y: auto; border: 1px solid var(--c-br1); border-radius: var(--r-m); }
   .grp { border-bottom: 1px solid var(--c-br1); }
   .grp-hdr { display: flex; align-items: center; gap: var(--sp-2); padding: 6px var(--sp-3); background: var(--c-bg2); position: sticky; top: 0; z-index: 1; }

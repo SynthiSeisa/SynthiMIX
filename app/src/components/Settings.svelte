@@ -1,17 +1,19 @@
 <script>
-  import { untrack } from 'svelte'
+  import { untrack, tick } from 'svelte'
   import { theme, density } from '../lib/prefs.js'
   import KeyChip from './KeyChip.svelte'
   import BlendSketch from './BlendSketch.svelte'
   import { askConfirm, leftovers, settings, settingsOpen, settingsTab, appSettings, send, toolsInfo, updateProgress,
            loudnormOnDl, loudnormTarget, loudnormTp, autoMixEnabled, playMode,
-           playlistFolderEnabled, dlFilenameFormat, downloadDir, remoteStatus,
+           playlistFolderEnabled, dlFilenameFormat, downloadDir, remoteStatus, wishesOn,
            autoScanIntervalMin, scanRecursive, remoteAutostart, dataPlace, diagnoseResult, backupState, dumpUi,
            spotifyClientId, spotifyClientSecret,
            lastfmApiKey, acoustidApiKey,
            fpcalcInstalling, fpcalcInstallError,
            watchedFolders, watchedFolderImpact, ytdlpAutoupdate, excludedFolders, toolUpdates, servicesTest, setupOpen, changelog, followed, followedChannels, followTracks, playlistRenamed, dlParallel, relocateState } from '../stores/ws.js'
   import { infoHints } from '../lib/infohints.js'
+  import { scrollBehavior } from '../lib/motion.js'
+  import { searchSettings } from '../lib/settingsIndex.js'
   import { wishHostMismatch, wifiQrText } from '../lib/wishhost.js'
 
   let tab = $state('playback')
@@ -205,7 +207,7 @@
       }
       // Kommt man ueber den Update-Punkt am Zahnrad, gleich zum Hinweis scrollen
       setTimeout(() => document.querySelector('.upd-note, [data-upd]')
-        ?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 60)
+        ?.scrollIntoView({ block: 'center', behavior: scrollBehavior() }), 60)
     }
   })
 
@@ -226,6 +228,44 @@
   $effect(() => { void tab; contentEl?.scrollTo(0, 0) })
 
   function close() { settingsOpen.set(false) }
+
+  // ── Suche: Treffer oeffnet den Bereich und springt zur Einstellung ─────────
+  const TAB_LABEL = Object.fromEntries(TABS.map(t => [t.id, t.label]))
+  let query = $state('')
+  let searchEl = $state(null)
+  const hits = $derived(query.trim() ? searchSettings(query, TAB_LABEL) : null)
+  function openTab(id) { query = ''; tab = id }
+
+  async function jump(e) {
+    openTab(e.tab)
+    if (e.fine) appSettings.update(s => ({ ...s, blendFine: true }))
+    if (e.svc) svcOpen = e.svc
+    await tick()
+    await new Promise(r => setTimeout(r, 80))    // lib/infohints.js klappt die Erklaerungen erst danach weg
+    const all = [...(contentEl?.querySelectorAll('.lbl, .group-title, .svc-name') ?? [])]
+    const at = (t) => all.find(n => n.textContent.trim() === t) ?? all.find(n => n.textContent.trim().startsWith(t))
+    // Gerade nicht sichtbar (haengt an einem anderen Schalter): zur Gruppe
+    const el = at(e.label) ?? at(e.group)
+    const box = el?.closest('.row, .svc, .group')
+    if (!box) return
+    box.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
+    box.classList.add('jump-hit')
+    setTimeout(() => box.classList.remove('jump-hit'), 1800)
+  }
+
+  function searchKey(e) {
+    if (e.key === 'Enter' && hits?.length) { e.preventDefault(); jump(hits[0]) }
+    else if (e.key === 'Escape' && query) { e.stopPropagation(); query = '' }
+    else if (e.key === 'ArrowDown' && hits?.length) { e.preventDefault(); contentEl?.querySelector('.hit')?.focus() }
+  }
+  function hitKey(e) {
+    const next = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling
+      : e.key === 'ArrowUp' ? (e.currentTarget.previousElementSibling ?? searchEl) : null
+    if (next) { e.preventDefault(); next.focus() }
+  }
+  function winKey(e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); searchEl?.focus(); searchEl?.select() }
+  }
 
   // Tabs mit offenem Update-Hinweis bekommen einen Punkt
   const tabNotice = $derived({
@@ -410,7 +450,7 @@
   }
   // Fernbedienung und Musikwuensche einzeln an/aus (gemeinsamer Server)
   const svcRemote = $derived(!!$remoteStatus?.running && ($remoteStatus?.services?.remote ?? true))
-  const svcWishes = $derived(!!$remoteStatus?.running && ($remoteStatus?.services?.wishes ?? true))
+  const svcWishes = $derived($wishesOn)
   function toggleSvc(service, on) { send({ type: on ? 'remote_start' : 'remote_stop', service }) }
 
   let qrCanvas     = $state(null)
@@ -498,8 +538,9 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-<div class="overlay" onclick={close} role="dialog">
-  <div class="panel" onclick={(e) => e.stopPropagation()}>
+<svelte:window onkeydown={winKey} />
+<div class="overlay fade-in" onclick={close} role="dialog">
+  <div class="panel rise-in" onclick={(e) => e.stopPropagation()}>
 
     <!-- Header -->
     <div class="hdr">
@@ -524,8 +565,13 @@
 
       <!-- Left tab nav -->
       <nav class="tab-nav">
+        <div class="set-search">
+          <i class="ti ti-search" aria-hidden="true"></i>
+          <input class="field field-sm" type="search" placeholder="Suchen…" bind:value={query} bind:this={searchEl} onkeydown={searchKey}
+                 aria-label="Einstellungen durchsuchen (Strg+F)" title="Strg+F · Enter öffnet den ersten Treffer" />
+        </div>
         {#each TABS as t}
-          <button class="tab-btn {tab === t.id ? 'active' : ''}" onclick={() => tab = t.id} aria-current={tab === t.id ? 'page' : undefined}>
+          <button class="tab-btn {tab === t.id && !hits ? 'active' : ''}" onclick={() => openTab(t.id)} aria-current={tab === t.id && !hits ? 'page' : undefined}>
             <i class="ti {t.icon} tab-icon" aria-hidden="true"></i>
             <span class="tab-label">{t.label}</span>
             {#if tabNotice[t.id]}<span class="tab-dot"></span>{/if}
@@ -538,7 +584,21 @@
       <div class="content" use:infoHints bind:this={contentEl}>
 
         <!-- ── WIEDERGABE ──────────────────────────────────────────────── -->
-        {#if tab === 'playback'}
+        {#if hits}
+          {#if hits.length}
+            <div class="hits">
+              {#each hits as e (e.tab + e.group + e.label)}
+                <button class="hit" onclick={() => jump(e)} onkeydown={hitKey}>
+                  <span class="hit-name">{e.label}</span>
+                  <span class="hit-where">{TAB_LABEL[e.tab]}{e.group !== e.label && e.group !== TAB_LABEL[e.tab] ? ` › ${e.group}` : ''}</span>
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <div class="hint keep">Nichts gefunden zu „{query.trim()}“.</div>
+          {/if}
+
+        {:else if tab === 'playback'}
 
           <div class="group">
             <div class="group-title">Ausgabe</div>
@@ -1695,7 +1755,8 @@
                 <tr><td>Strg + ←</td><td>Titelanfang (nochmals: vorheriger Titel)</td></tr>
                 <tr><td>N</td><td>Nächster Titel</td></tr>
                 <tr><td>P</td><td>Vorheriger Titel</td></tr>
-                <tr><td>Strg + F</td><td>In der Bibliothek suchen</td></tr>
+                <tr><td>Strg + F</td><td>In der Bibliothek suchen (hier: in den Einstellungen)</td></tr>
+                <tr><td>Strg + Z</td><td>Rückgängig: entfernte Titel zurückholen</td></tr>
                 <tr><td>↑ / ↓</td><td>Titel in der Bibliothek auswählen</td></tr>
                 <tr><td>Enter</td><td>Markierte Titel in die Warteschlange</td></tr>
                 <tr><td>Entf</td><td>Markierte Titel entfernen</td></tr>
@@ -1759,6 +1820,19 @@
     padding: var(--sp-3) var(--sp-2); background: var(--c-bg2); border-right: 1px solid var(--c-br1);
     overflow-y: auto;
   }
+  .set-search { position: relative; flex-shrink: 0; margin-bottom: var(--sp-2); }
+  .set-search .ti { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); font-size: 14px; color: var(--c-tx4); pointer-events: none; }
+  .set-search input { width: 100%; padding-left: 28px; }
+  .hits { display: flex; flex-direction: column; gap: 2px; }
+  .hit {
+    display: flex; align-items: center; gap: var(--sp-3); min-height: 40px; padding: 4px var(--sp-3);
+    border: none; border-radius: var(--r-m); background: none; text-align: left; cursor: pointer;
+    font: var(--fs-body) 'Segoe UI', system-ui, sans-serif;
+  }
+  .hit:hover, .hit:focus-visible { background: var(--c-hover); }
+  .hit-name { flex: 1; min-width: 0; color: var(--c-tx1); }
+  .hit-where { flex-shrink: 0; font-size: var(--fs-sm); color: var(--c-tx4); }
+  .content :global(.jump-hit) { border-radius: var(--r-s); background: var(--c-act-bg); box-shadow: 0 0 0 6px var(--c-act-bg), 0 0 0 7px var(--c-accent); }
   .tab-btn {
     position: relative; display: flex; align-items: center; gap: var(--sp-3);
     height: 36px; padding: 0 var(--sp-3); border: none; border-radius: var(--r-m);
@@ -1932,7 +2006,6 @@
   .shortcuts td:first-child {
     font-weight: 600; color: var(--c-tx1); white-space: nowrap;
   }
-  .spin { display: inline-block; animation: spin 1s linear infinite; }
   /* ── Verfolgte Playlists ─────────────────────────────────────────────── */
   .follow-list { display: flex; flex-direction: column; border: 1px solid var(--c-br1); border-radius: var(--r-m); background: var(--c-bg2); }
   .follow-row { display: flex; align-items: center; gap: var(--sp-2); padding: 6px 6px 6px 10px; }
@@ -1971,7 +2044,6 @@
   .fchev { transition: transform .12s; }
   .fchev.open { transform: rotate(90deg); }
   .follow-empty { font-size: var(--fs-sm); color: var(--c-tx4); padding: 8px 10px; border: 1px dashed var(--c-br2); border-radius: var(--r-m); }
-  @keyframes spin { to { transform: rotate(360deg); } }
   /* ── Was ist neu ─────────────────────────────────────────────────────── */
   .cl-list { display: flex; flex-direction: column; gap: 6px; }
   .cl { border: 1px solid var(--c-br1); border-radius: var(--r-m); background: var(--c-bg2); }

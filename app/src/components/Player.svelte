@@ -5,6 +5,9 @@
   import KeyChip from './KeyChip.svelte'
   import { library, playerState, nowPlaying, queue, waveform, waveformNext, settings, playMode, send, autoMixEnabled, appSettings, introSkipPaths, skipNextCrossfade, livePositionMs, beatGrids, waveformThird, mixNowRequest, playerCommand, askFile, requestWaveform, requestOnsetRef } from '../stores/ws.js'
   import { createSync, glideRate, barAlignedStart, snapToPhrase, swapEligible, bassSwapPlan, meetRate, barLen, tempoMatch, posOf, setPosSource } from '../lib/beatsync.js'
+  import { fade } from 'svelte/transition'
+  import { dur, reducedMotion } from '../lib/motion.js'
+  import { advanceShuffle } from '../lib/shuffle.js'
   import { createAudible } from '../lib/audiblepos.js'
   import Waveform from './Waveform.svelte'
   import { detectDrops, doubleDropPlan, chooseTransition, rollSteps, DJ_LABEL, NEEDS_ROLLER, BIG_TEMPO } from '../lib/djmode.js'
@@ -91,10 +94,12 @@
     cfSync.settle(); cfSync = null
     _stopGlide(); _stopGlide = glideRate(el, 20000)
   }
-  // Animation: der naechste Titel gleitet waehrend des Uebergangs nach oben
+  // Animation: der naechste Titel gleitet waehrend des Uebergangs nach oben.
+  // blendP laeuft nie zurueck; endet der Uebergang am Takt statt nach fester Zeit
+  // (Drop, Schnitt), passt der Ablauf cfLenMs laufend an.
   function _blendLoop() {
     if (!cfActive || cfLenMs <= 0) { blendP = 0; return }
-    blendP = Math.min(1, (performance.now() - cfStartAt) / cfLenMs)
+    blendP = Math.max(blendP, Math.min(1, (performance.now() - cfStartAt) / cfLenMs))
     requestAnimationFrame(_blendLoop)
   }
 
@@ -681,27 +686,16 @@
   let badPaths   = new Set()          // Dateien, die sich nicht abspielen liessen
   let badVersion = $state(0)          // macht Aenderungen an badPaths sichtbar
   let shufflePickPath = $state('')
+  let shuffleThenPath = $state('')    // der Titel danach, rueckt beim Uebergang nach
   let _shuffleFor = null
-
-  function _pickShuffle(q, ci) {
-    const cand  = [...q.keys()].filter(i => i !== ci && !badPaths.has(q[i]?.path))
-    const fresh = cand.filter(i => !q[i].played)
-    const pool  = fresh.length ? fresh : cand
-    return pool.length ? q[pool[Math.floor(Math.random() * pool.length)]].path : ''
-  }
 
   $effect(() => {
     const q = $queue, ci = $playerState.current_idx, on = $playMode.shuffle
     void badVersion
     untrack(() => {
-      if (!on) { shufflePickPath = ''; _shuffleFor = null; return }
-      const curPath = q[ci]?.path ?? ''
-      const pickOk = shufflePickPath && !badPaths.has(shufflePickPath) &&
-                     q.some((t, i) => i !== ci && t.path === shufflePickPath)
-      if (curPath !== _shuffleFor || !pickOk) {
-        _shuffleFor = curPath
-        shufflePickPath = _pickShuffle(q, ci)
-      }
+      if (!on) { shufflePickPath = shuffleThenPath = ''; _shuffleFor = null; return }
+      const s = advanceShuffle({ cur: _shuffleFor, next: shufflePickPath, then: shuffleThenPath }, q, ci, badPaths)
+      _shuffleFor = s.cur; shufflePickPath = s.next; shuffleThenPath = s.then
     })
   })
 
@@ -743,10 +737,10 @@
     nextTrackIdx >= 0 && nextTrackIdx < $queue.length ? $queue[nextTrackIdx] : null
   )
   // Der Titel danach gleitet beim Uebergang in die Zeile "Naechster" nach
-  // (bei Zufallswiedergabe steht er noch nicht fest)
   const thirdTrack = $derived.by(() => {
-    if ($playMode.shuffle || nextTrackIdx < 0) return null
-    const i = _computeNext($queue, nextTrackIdx, $playMode, '')
+    void badVersion
+    if (nextTrackIdx < 0) return null
+    const i = _computeNext($queue, nextTrackIdx, $playMode, shuffleThenPath)
     return i >= 0 && i !== nextTrackIdx && i !== $playerState.current_idx ? $queue[i] : null
   })
   // Deck 2 grey bar:
@@ -1108,6 +1102,7 @@
         el.playbackRate = 1
         el.src = url; el.dataset.path = track.path; el.volume = v; el.load(); setElLufs(el, lufsOf(track))
         if (untrack(() => $playerState.playing)) el.play().catch(() => {})
+        else _readyPath = track.path
       }
     }
 
@@ -1147,6 +1142,10 @@
     const el = cur()
     if (!el) return
     if (playing) {
+      // Bereitgestellter Titel, dessen Datei beim Laden fehlte: jetzt nochmal
+      // versuchen — klappt es wieder nicht, meldet sich die Fehlerbehandlung
+      if (_readyPath && el.error && el.dataset.path === _readyPath) el.load()
+      _readyPath = ''
       const fadeMs = untrack(() => $appSettings.pauseFadeMs ?? 500)
       const target = untrack(() => volume) / 100
       if (_ramps.has(el)) {
@@ -1484,6 +1483,8 @@
       let done = t >= 1
       if (dj === 'doubledrop') done = ct >= djEnd || elapsed >= cfMs * 1.15
       else if (isCut) done = (active && ct >= djEnd) || elapsed >= cfMs * 1.2
+      if ((dj === 'doubledrop' || isCut) && active && Number.isFinite(djEnd))
+        cfLenMs = Math.max(1, performance.now() - cfStartAt + Math.max(0, djEnd - ct) / (active.playbackRate || 1) * 1000)
       // Angleichen: erste 40 % halten, dann auf 0 dB zurueck
       if (matchDb && inact) _setMatch(inact, t < 0.4 ? matchDb : matchDb * (1 - (t - 0.4) / 0.6))
       // Springen nur, solange der neue Titel noch leise ist
@@ -1655,11 +1656,13 @@
   // und blieb still. Jetzt wartet sie und macht an derselben Stelle weiter.
   let driveAway = $state(null)        // { path, where, pos, deck }
   let _resumeAt = 0
+  let _readyPath = ''                 // steht bereit, lief aber noch nicht (Programmstart)
 
   async function onMediaError(e) {
     const el = e.target
     const path = el.dataset.path
     if (!el.getAttribute('src') || !path) return        // absichtlich geleert
+    if (path === _readyPath && !get(playerState).playing) return   // erst beim Abspielen melden
     const onDeck = el === cur()
     const pos = onDeck ? Math.max(posMs, (el.currentTime || 0) * 1000) : 0
     const r = await askFile(path, onDeck && pos < 3000)
@@ -1843,13 +1846,15 @@
   let nextBarH = $state(18)
   let deck2H   = $state(48)
   const WF1_H = 60, WF2_H = 28
+  // Bewegung der Decks; 0 = steht (kein Uebergang, oder Animationen in Windows aus)
+  const glide = $derived(blendP > 0 && !reducedMotion() ? blendP : 0)
 </script>
 
 <svelte:window onclick={() => { if (djMenu) djMenu = null }} onkeydown={(e) => { if (e.key === 'Escape' && djMenu) djMenu = null }} />
 
 <!-- Auswahl des Uebergangs: ganz aussen, sonst schneidet der Deck-Bereich (eigene Ebene fuer die Animation) es ab -->
 {#if djMenu && djPlan}
-  <div class="dj-menu" role="menu" style="left:{djMenu.x}px;top:{djMenu.y}px" onclick={(e) => e.stopPropagation()}>
+  <div class="dj-menu fade-in" role="menu" style="left:{djMenu.x}px;top:{djMenu.y}px" onclick={(e) => e.stopPropagation()}>
     <button role="menuitem" class:sel={djPlan.auto} onclick={() => pickDj('auto')}>Automatisch</button>
     {#each ['blend', 'eqmix', 'filter', 'echo', 'hall', 'roll', 'backspin', 'doubledrop'] as t}
       {@const off = t !== 'blend' && ((!djPlan.eligible && !(CUT_TYPES.includes(t) && djPlan.bigTempo && djPlan.cutOk)) || (t === 'doubledrop' && !djPlan.ddOk) || (NEEDS_ROLLER.includes(t) && !rollerOk))}
@@ -1878,11 +1883,15 @@
     <!-- Cover und Transport-Knoepfe teilen sich eine Spalte: spart die eigene Knopfzeile -->
     <div class="deck" bind:clientHeight={deckH}>
       <div class="art">
-        {#if $nowPlaying?.art}
-          <img src={$nowPlaying.art} alt="" />
-        {:else}
-          <i class="ti ti-music art-ph" aria-hidden="true"></i>
-        {/if}
+        {#key $nowPlaying?.art}
+          <div class="art-in" transition:fade={{ duration: dur(350) }}>
+            {#if $nowPlaying?.art}
+              <img src={$nowPlaying.art} alt="" />
+            {:else}
+              <i class="ti ti-music art-ph" aria-hidden="true"></i>
+            {/if}
+          </div>
+        {/key}
       </div>
       <div class="controls">
         <button class="btn btn-icon btn-sm" onclick={playPrev} title="Zurück" aria-label="Zurück"><i class="ti ti-player-track-prev"></i></button>
@@ -1899,7 +1908,9 @@
       <!-- Eine Zeile: Titel links, Tonart/BPM/Zeit rechtsbuendig. Die Zeile
            darunter faellt weg, die Waveform bekommt den Platz -->
       <div class="track-info">
-        <span class="title" title={$nowPlaying?.title ?? ''}>{$nowPlaying?.title ?? '—'}{#if $nowPlaying?.artist && !($nowPlaying.title ?? '').toLowerCase().includes($nowPlaying.artist.toLowerCase())}<span class="artist">&nbsp;· {$nowPlaying.artist}</span>{/if}</span>
+        <span class="title" title={$nowPlaying?.title ?? ''}>
+          {#key $nowPlaying?.path}<span class="tt" in:fade={{ duration: dur(250) }} out:fade={{ duration: dur(150) }}>{$nowPlaying?.title ?? '—'}{#if $nowPlaying?.artist && !($nowPlaying.title ?? '').toLowerCase().includes($nowPlaying.artist.toLowerCase())}<span class="artist">&nbsp;· {$nowPlaying.artist}</span>{/if}</span>{/key}
+        </span>
         <span class="meta">
           {#if playerNotice}<span class="lufs-warn" role="status"><i class="ti ti-alert-triangle"></i> {playerNotice}</span>{/if}
           {#if curKey}<KeyChip key={curKey.key} src={curKey.key_src} />{/if}
@@ -1922,9 +1933,9 @@
 
       <!-- Beim Uebergang gleitet der naechste Titel nach oben an die Stelle des
            laufenden; am Ende tauschen die Daten, das Bild bleibt gleich -->
-      <div class="decks" style={blendP > 0 ? `height:${deck1H + 6 + deck2H}px` : ''}>
+      <div class="decks" style={glide > 0 ? `height:${deck1H + 6 + deck2H}px` : ''}>
         <div class="deck1" bind:clientHeight={deck1H}
-             style={blendP > 0 ? `transform:translateY(${-blendP * 100}%);opacity:${1 - blendP}` : ''}>
+             style={glide > 0 ? `transform:translateY(${-glide * 100}%);opacity:${1 - glide}` : ''}>
           <Waveform data={$waveform} position={pos} onclick={seek} height={WF1_H}
                     outroStart={outroBarStart} outroEnd={outroBarEnd}
                     introMark={curIntroMark} outroMark={curOutroMark}
@@ -1933,8 +1944,8 @@
                     loading={$nowPlaying !== null && $waveform.length === 0} />
         </div>
         {#if nextTrack}
-          <div class="deck2" bind:clientHeight={deck2H} style={blendP > 0 ? `transform:translateY(${-blendP * (deck1H + nextBarH + 12)}px)` : ''}>
-            <div class="next-bar" bind:clientHeight={nextBarH} style={blendP > 0 ? `opacity:${1 - Math.min(1, blendP * 2)}` : ''}>
+          <div class="deck2" bind:clientHeight={deck2H} style={glide > 0 ? `transform:translateY(${-glide * (deck1H + nextBarH + 12)}px)` : ''}>
+            <div class="next-bar" bind:clientHeight={nextBarH} style={glide > 0 ? `opacity:${1 - Math.min(1, glide * 2)}` : ''}>
               <span class="eyebrow next-label">Nächster</span>
               <span class="next-title" title={nextTrack.title + (nextTrack.artist ? ' · ' + nextTrack.artist : '')}>{nextTrack.title}{nextTrack.artist ? ' · ' + nextTrack.artist : ''}</span>
               {#if nextKey}
@@ -1954,19 +1965,21 @@
               {/if}
               <span class="next-dur">{fmt(nextTrack.duration_sec * 1000)}</span>
             </div>
-            <div class="wf2" style={blendP > 0 ? `transform:scaleY(${1 + blendP * ((WF1_H + WF_BAND) / (WF2_H + WF_BAND) - 1)})` : ''}>
-              <Waveform data={$waveformNext} position={blendP > 0 ? blendNextPos : 0} height={WF2_H}
+            <!-- Die Wellenform waechst wirklich (statt gestreckt zu werden) und steht am
+                 Ende genau so da wie die grosse; der Platz darunter bleibt gleich -->
+            <div class="wf2" style="height:{WF2_H + WF_BAND}px">
+              <Waveform data={$waveformNext} position={blendP > 0 ? blendNextPos : 0} height={WF2_H + glide * (WF1_H - WF2_H)}
                         introStart={nextIntroStart} introEnd={nextIntroEnd}
                         outroStart={nextOutroZone?.[0] ?? -1} outroEnd={nextOutroZone?.[1] ?? -1}
-                        bandLabels={blendP === 0} introMark={nextIntroMark} outroMark={nextOutroMark}
+                        introMark={nextIntroMark} outroMark={nextOutroMark}
                         dragZone="both" onzonedrag={(f, done, kind) => kind === 'outro' ? dragNextOutro(f, done) : dragIntro(f, done)}
                         zoneTitle={{ intro: 'MIX-Zone ziehen: an anderer Stelle in den nächsten Titel einsteigen (nur dieses Mal)',
                                      outro: 'MIX-Zone ziehen: wenn dieser Titel läuft, früher oder später ausmischen (nur dieses Mal)' }} />
             </div>
           </div>
-          {#if blendP > 0 && thirdTrack}
+          {#if glide > 0 && thirdTrack}
             <!-- Titel danach rueckt von unten in die Zeile "Naechster" nach -->
-            <div class="deck2 deck3" style={`transform:translateY(${-blendP * (deck2H + 6)}px);opacity:${Math.min(1, blendP * 1.6)}`}>
+            <div class="deck2 deck3" style={`transform:translateY(${-glide * (deck2H + 6)}px);opacity:${Math.min(1, glide * 1.6)}`}>
               <div class="next-bar">
                 <span class="eyebrow next-label">Nächster</span>
                 <span class="next-title">{thirdTrack.title}{thirdTrack.artist ? ' · ' + thirdTrack.artist : ''}</span>
@@ -2024,23 +2037,24 @@
   .art {
     width: 120px; height: 120px; border-radius: var(--r-m); flex-shrink: 0;
     background: var(--c-bg5); border: 1px solid var(--c-br1);
-    display: flex; align-items: center; justify-content: center; overflow: hidden;
+    position: relative; overflow: hidden;
   }
+  .art-in { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
   .art img { width: 100%; height: 100%; object-fit: cover; }
   .art-ph { font-size: 40px; color: var(--c-tx6); }
   :global([data-density="comfortable"]) .art { width: 140px; height: 140px; }
   .decks { display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
   .deck1, .deck2 { will-change: transform; }
   .deck2 { display: flex; flex-direction: column; gap: 6px; }
-  .wf2 { transform-origin: top center; }
 
   .center { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
   .track-info { display: flex; align-items: center; gap: var(--sp-4); min-width: 0; }
   .title {
-    flex: 1; min-width: 0;
+    flex: 1; min-width: 0; display: grid;
     font-size: var(--fs-xl); font-weight: 700; color: var(--c-tx1); line-height: 1.25;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  /* Alter und neuer Titel liegen beim Wechsel kurz uebereinander */
+  .tt { grid-area: 1 / 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .meta { flex-shrink: 0; display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-body); color: var(--c-tx3); }
   .artist { color: var(--c-tx3); font-weight: 600; }
   .m-num { font-variant-numeric: tabular-nums; }

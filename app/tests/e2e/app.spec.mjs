@@ -291,9 +291,42 @@ test('Lange Warteschlange zeichnet nur sichtbare Zeilen', async () => {
   await resetQueue(2)
 })
 
+test('Lange Warteschlange: das Mausrad scrollt nicht weiter als gedreht', async () => {
+  await stores(`m.settingsOpen.set(false); const lib = read(m.library); m.queue.set(Array.from({ length: 600 }, (_, i) => ({ ...lib[i % lib.length], title: 'Titel ' + i })))`)
+  const list = page.locator('.queue-list')
+  await list.evaluate(el => { el.scrollTop = 0 })
+  await page.waitForTimeout(300)
+  const b = await list.boundingBox()
+  await page.mouse.move(b.x + 80, b.y + 80)
+  for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, 300); await page.waitForTimeout(60) }
+  await page.waitForTimeout(500)
+  const y = await list.evaluate(el => el.scrollTop)
+  expect(y).toBeGreaterThan(800)        // das versteckte Testfenster verschluckt manchmal einen Schritt
+  expect(y).toBeLessThanOrEqual(1510)          // frueher: bis ans Ende (rund 17.500)
+  await resetQueue(2)
+})
+
+test('Ladekreise drehen sich auch im Aufraeumen-Fenster', async () => {
+  await stores(`m.leftovers.set({ step: 'scanning' })`)
+  const name = await page.locator('.busy .spin').evaluate(el => getComputedStyle(el).animationName)
+  expect(name).not.toBe('none')
+  await stores(`m.leftovers.set(null)`)
+})
+
+test('Ohne eingeschaltete Musikwuensche ist von der Wunschliste nichts zu sehen', async () => {
+  await stores(`m.remoteStatus.set({ running: true, services: { remote: true, wishes: false } }); m.wishesOpen.set(true)
+    m.wishes.set([{ id: 1, title: 'Alpha', status: 'laedt', names: [], count: 1, created_at: Date.now() / 1000 }])`)
+  await expect(page.locator('.wishes')).toHaveCount(0)
+  await expect(page.locator('.queue-header [role=tab]')).toHaveCount(0)
+  await expect(page.locator('.queue-header')).toContainText('Warteschlange')
+  await expect(page.locator('[aria-label="Musikwünsche"]')).toHaveCount(0)
+  await stores(`m.wishes.set([])`)
+})
+
 test('Musikwuensche liegen neben der Warteschlange, nach Zustand gruppiert', async () => {
   await stores(`
     m.settingsOpen.set(false)
+    m.remoteStatus.set({ running: true, services: { remote: false, wishes: true } })
     const lib = read(m.library)
     m.wishes.set([
       { id: 1, title: 'Alpha', status: 'bereit', path: lib[0].path, names: ['Anna'], count: 3, created_at: Date.now() / 1000 - 720 },
@@ -301,7 +334,9 @@ test('Musikwuensche liegen neben der Warteschlange, nach Zustand gruppiert', asy
       { id: 3, title: 'Kaputt', status: 'fehler', error: 'Laufwerk Q: ist nicht erreichbar', count: 1, created_at: Date.now() / 1000 },
     ])`)
   const tabs = page.locator('.queue-header [role=tab]')
+  await expect(page.locator('.wish-toast')).toHaveCount(1)
   await tabs.nth(1).click()
+  await expect(page.locator('.wish-toast')).toHaveCount(0)      // Liste offen: kein Hinweis darueber
   const panel = page.locator('.wishes')
   await expect(panel.locator('.w')).toHaveCount(3)
   await expect(panel.locator('.w').first()).toContainText('vor 12 min')
@@ -310,5 +345,56 @@ test('Musikwuensche liegen neben der Warteschlange, nach Zustand gruppiert', asy
   await expect(page.locator('.play-btn, [aria-label="Abspielen"], [aria-label="Pause"]').first()).toBeVisible()   // Musik bleibt bedienbar
   await panel.locator('[role=tab]').first().click()
   await expect(panel).toHaveCount(0)
-  await stores(`m.wishes.set([])`)
+  await stores(`m.wishes.set([]); m.remoteStatus.set({ running: false, services: { remote: false, wishes: false } })`)
+})
+
+test('Nach dem Start steht der letzte Titel bereit und Abspielen startet ihn', async () => {
+  await resetQueue(3)
+  await stores(`m.send({ type: 'pause' })`)
+  const want = await stores(`return read(m.queue)[read(m.playerState).current_idx].title`)
+  await page.reload()
+  await expect(page.locator('.rows .row').first()).toBeVisible({ timeout: 30000 })
+  await expect(page.locator('.player .title, .title .tt').first()).toContainText(want)
+  const deck = () => page.evaluate(() => { const P = window.__player; const el = P.which === 'A' ? P.elA : P.elB; return { paused: el.paused, t: el.currentTime } })
+  expect((await deck()).paused).toBe(true)
+  await page.locator('.play').click()
+  await expect.poll(async () => (await deck()).t, { timeout: 10000 }).toBeGreaterThan(0.3)
+  await stores(`m.send({ type: 'pause' })`)
+})
+
+test('Warteschlange: entfernte Titel mit Strg+Z und Knopf zurueckholen', async () => {
+  await resetQueue(4)
+  await stores(`m.send({ type: 'pause' })`)
+  const titles = () => stores(`return read(m.queue).map(t => t.title)`)
+  const all = await titles()
+  expect(all).toHaveLength(4)
+  const rows = page.locator('.queue-outer .row')
+  await rows.nth(1).click()
+  await rows.nth(2).click({ modifiers: ['Shift'] })
+  await page.keyboard.press('Delete')
+  await expect.poll(titles).toEqual([all[0], all[3]])
+  await expect(page.locator('.q-undo')).toContainText('2 Titel entfernt')
+  await page.keyboard.press('Control+z')
+  await expect.poll(titles).toEqual(all)
+  await rows.nth(3).hover()
+  await rows.nth(3).locator('.remove').click()
+  await expect.poll(titles).toEqual(all.slice(0, 3))
+  await page.locator('.q-undo button').click()
+  await expect.poll(titles).toEqual(all)
+})
+
+test('Einstellungen: Suche springt zur richtigen Stelle', async () => {
+  await page.getByRole('button', { name: 'Einstellungen', exact: true }).click()
+  await page.keyboard.press('Control+f')
+  await page.keyboard.type('bass')
+  await expect(page.locator('.hit').first()).toContainText('Bass tauschen')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.tab-btn.active')).toContainText('Übergänge')
+  await expect(page.locator('.jump-hit')).toContainText('Bass tauschen')
+  await expect(page.locator('.jump-hit')).toBeInViewport({ ratio: 0.9 })
+  await page.keyboard.press('Control+f')
+  await page.keyboard.type('gibtesnicht')
+  await expect(page.getByText('Nichts gefunden')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.locator('.close-btn').click()
 })

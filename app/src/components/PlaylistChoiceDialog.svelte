@@ -66,8 +66,6 @@
   .hdr { display: flex; align-items: center; gap: var(--sp-2); }
   .close-btn { margin-left: auto; }
   .loading { display: flex; align-items: center; justify-content: center; gap: var(--sp-2); padding: var(--sp-5); font-size: var(--fs-body); color: var(--c-tx3); }
-  .spin { animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
   .body { display: flex; flex-direction: column; gap: var(--sp-2); }
   .opt {
     display: flex; align-items: center; gap: var(--sp-3); min-height: 56px;

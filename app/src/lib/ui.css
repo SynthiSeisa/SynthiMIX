@@ -221,8 +221,25 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 .ctx-menu .ctx-mix { color: var(--c-accent-tx); font-weight: 600; }
 .ctx-menu .ctx-mix:hover { background: var(--c-act-bg); color: var(--c-accent-tx); }
 
+/* ── Bewegung ────────────────────────────────────────────────────────────── */
+/* Ladekreis: einmal fuer alle. Vorher stand er in jeder Komponente einzeln,
+   wo er fehlte, drehte sich der Kreis nicht */
+.spin, .spinner { display: inline-block; animation: ui-spin 1s linear infinite; }
+@keyframes ui-spin { to { transform: rotate(360deg); } }
+
+/* Fenster und Menues kurz einblenden. Menues nur ueber die Deckkraft: ihre Lage
+   wird beim Oeffnen gemessen, eine Verschiebung wuerde das Mass verfaelschen */
+.dlg-overlay, .ctx-menu, .fade-in { animation: ui-fade .12s ease-out; }
+.dlg, .rise-in { animation: ui-rise .14s ease-out; }
+@keyframes ui-fade { from { opacity: 0; } }
+@keyframes ui-rise { from { transform: translateY(8px); } }
+
+/* Windows: Animationseffekte aus. Was ueber JavaScript laeuft, siehe lib/motion.js */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
+  /* Ein stehender Ladekreis sieht nach Absturz aus: ruhig blinken statt drehen */
+  .spin, .spinner { animation: ui-pulse 1.6s ease-in-out infinite !important; }
+  @keyframes ui-pulse { 50% { opacity: .35; } }
 }
 
 /* ── Erklaerungen hinter ⓘ (lib/infohints.js) ─────────────────────────── */

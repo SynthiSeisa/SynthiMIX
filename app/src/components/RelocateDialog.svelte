@@ -45,6 +45,4 @@
   .txt b { color: var(--c-tx1); }
   .txt.ok { color: var(--c-green-tx); }
   .sub { font-size: var(--fs-sm); color: var(--c-tx3); line-height: 1.5; margin: 0; }
-  .spin { display: inline-block; animation: spin 1s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
 </style>

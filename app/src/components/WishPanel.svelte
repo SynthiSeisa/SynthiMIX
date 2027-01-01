@@ -3,6 +3,7 @@
   import { onMount } from 'svelte'
   import { slide } from 'svelte/transition'
   import { wishes, wishesDone, wishCovers, library, queue, playerState, send, notify, openSettings } from '../stores/ws.js'
+  import { dur } from '../lib/motion.js'
   import { groupWishes, fitsNow, ago, doneText } from '../lib/wishlist.js'
   import PaneTabs from './PaneTabs.svelte'
   import KeyChip from './KeyChip.svelte'
@@ -47,6 +48,9 @@
     const s = Math.round(sec || 0)
     return s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : ''
   }
+  // Ueberschrift und Zeilen stehen getrennt: waere beides in einem {#if}, risse das
+  // Ende der Gruppe die letzte Zeile ohne Bewegung mit
+  const glide = (node) => slide(node, { duration: dur(150) })
   const LOAD = { neu: 'wartet', laedt: 'lädt…', analysiert: 'wird analysiert…' }
 </script>
 
@@ -83,67 +87,67 @@
     {/if}
 
     {#if groups.ready.length}
-      <h3 class="grp ok"><i class="ti ti-check"></i> Bereit <span>{groups.ready.length}</span></h3>
-      {#each groups.ready as w (w.id)}
-        {@const t = info.get(w.path)}
-        <div class="w" transition:slide|local={{ duration: 140 }}>
-          <div class="cv">{#if $wishCovers[w.id]}<img src={$wishCovers[w.id]} alt="" />{:else}<i class="ti ti-music"></i>{/if}</div>
-          <div class="i">
-            <div class="tl">
-              <span class="t" title={t?.title || w.title}>{t?.title || w.title}</span>
-              {#if (w.count ?? 1) > 1}<span class="chip hot" title="{w.count}× gewünscht">{w.count}×</span>{/if}
-              {#if fitsNow(playing, t)}<span class="chip fit" title="Tonart und Tempo passen zum laufenden Titel"><i class="ti ti-check"></i> passt jetzt</span>{/if}
-            </div>
-            {#if t}
-              <div class="a">
-                {#if t.artist}<span class="an" title={t.artist}>{t.artist}</span>{/if}
-                <span class="nums">{[fmt(t.duration_sec), t.bpm ? Math.round(t.bpm) + ' BPM' : ''].filter(Boolean).join(' · ')}</span>
-                {#if t.key}<KeyChip key={t.key} src={t.key_src} />{/if}
-              </div>
-            {/if}
-            {@render who(w)}
-          </div>
-          <div class="b">
-            <button class="btn btn-sm" onclick={() => send({ type: 'wish_accept', id: w.id, as_next: true })}
-                    title="Als Nächstes spielen, nach den schon angenommenen Wünschen"><i class="ti ti-player-track-next"></i> Als Nächster</button>
-            <button class="btn btn-icon btn-sm" onclick={() => send({ type: 'wish_accept', id: w.id })}
-                    title="Ans Ende der Warteschlange" aria-label="Ans Ende einreihen: {w.title}"><i class="ti ti-playlist-add"></i></button>
-            {@render no(w)}
-          </div>
-        </div>
-      {/each}
+      <h3 class="grp ok" transition:glide><i class="ti ti-check"></i> Bereit <span>{groups.ready.length}</span></h3>
     {/if}
+    {#each groups.ready as w (w.id)}
+      {@const t = info.get(w.path)}
+      <div class="w" transition:glide>
+        <div class="cv">{#if $wishCovers[w.id]}<img src={$wishCovers[w.id]} alt="" />{:else}<i class="ti ti-music"></i>{/if}</div>
+        <div class="i">
+          <div class="tl">
+            <span class="t" title={t?.title || w.title}>{t?.title || w.title}</span>
+            {#if (w.count ?? 1) > 1}<span class="chip hot" title="{w.count}× gewünscht">{w.count}×</span>{/if}
+            {#if fitsNow(playing, t)}<span class="chip fit" title="Tonart und Tempo passen zum laufenden Titel"><i class="ti ti-check"></i> passt jetzt</span>{/if}
+          </div>
+          {#if t}
+            <div class="a">
+              {#if t.artist}<span class="an" title={t.artist}>{t.artist}</span>{/if}
+              <span class="nums">{[fmt(t.duration_sec), t.bpm ? Math.round(t.bpm) + ' BPM' : ''].filter(Boolean).join(' · ')}</span>
+              {#if t.key}<KeyChip key={t.key} src={t.key_src} />{/if}
+            </div>
+          {/if}
+          {@render who(w)}
+        </div>
+        <div class="b">
+          <button class="btn btn-sm" onclick={() => send({ type: 'wish_accept', id: w.id, as_next: true })}
+                  title="Als Nächstes spielen, nach den schon angenommenen Wünschen"><i class="ti ti-player-track-next"></i> Als Nächster</button>
+          <button class="btn btn-icon btn-sm" onclick={() => send({ type: 'wish_accept', id: w.id })}
+                  title="Ans Ende der Warteschlange" aria-label="Ans Ende einreihen: {w.title}"><i class="ti ti-playlist-add"></i></button>
+          {@render no(w)}
+        </div>
+      </div>
+    {/each}
 
     {#if groups.loading.length}
-      <h3 class="grp"><i class="ti ti-download"></i> Wird geladen <span>{groups.loading.length}</span></h3>
-      {#each groups.loading as w (w.id)}
-        <div class="w small">
-          <div class="i">
-            <div class="t" title={w.title}>{w.title}{#if (w.count ?? 1) > 1}&nbsp;<span class="chip hot">{w.count}×</span>{/if}</div>
-            {@render who(w)}
-          </div>
-          <span class="st">{LOAD[w.status] ?? ''}</span>
-          <div class="b">{@render no(w)}</div>
-        </div>
-      {/each}
+      <h3 class="grp" transition:glide><i class="ti ti-download"></i> Wird geladen <span>{groups.loading.length}</span></h3>
     {/if}
+    {#each groups.loading as w (w.id)}
+      <div class="w small" transition:glide>
+        <div class="i">
+          <div class="t" title={w.title}>{w.title}{#if (w.count ?? 1) > 1}&nbsp;<span class="chip hot">{w.count}×</span>{/if}</div>
+          {@render who(w)}
+        </div>
+        <span class="st">{LOAD[w.status] ?? ''}</span>
+        <div class="b">{@render no(w)}</div>
+      </div>
+    {/each}
 
     {#if groups.failed.length}
-      <h3 class="grp bad"><i class="ti ti-alert-triangle"></i> Problem <span>{groups.failed.length}</span></h3>
-      {#each groups.failed as w (w.id)}
-        <div class="w small">
-          <div class="i">
-            <div class="t" title={w.title}>{w.title}</div>
-            {#if w.error}<div class="err" title={w.error}>{w.error}</div>{/if}
-            {@render who(w)}
-          </div>
-          <div class="b">
-            <button class="btn btn-sm" onclick={() => send({ type: 'wish_retry', id: w.id })}><i class="ti ti-refresh"></i> Nochmal</button>
-            {@render no(w)}
-          </div>
-        </div>
-      {/each}
+      <h3 class="grp bad" transition:glide><i class="ti ti-alert-triangle"></i> Problem <span>{groups.failed.length}</span></h3>
     {/if}
+    {#each groups.failed as w (w.id)}
+      <div class="w small" transition:glide>
+        <div class="i">
+          <div class="t" title={w.title}>{w.title}</div>
+          {#if w.error}<div class="err" title={w.error}>{w.error}</div>{/if}
+          {@render who(w)}
+        </div>
+        <div class="b">
+          <button class="btn btn-sm" onclick={() => send({ type: 'wish_retry', id: w.id })}><i class="ti ti-refresh"></i> Nochmal</button>
+          {@render no(w)}
+        </div>
+      </div>
+    {/each}
 
     {#if $wishesDone.length}
       <button class="grp done-h" aria-expanded={showDone} onclick={() => showDone = !showDone}>
@@ -152,7 +156,7 @@
       </button>
       {#if showDone}
         {#each $wishesDone as d (d.id)}
-          <div class="d">
+          <div class="d" transition:glide>
             <span class="dt" title={d.title}>{d.title}{#if d.names?.length}<em>&nbsp;· {d.names.join(', ')}</em>{/if}</span>
             <span class="ds s-{d.state}">{doneText(d)}</span>
           </div>

@@ -2,8 +2,7 @@
   // Hinweis-Leiste fuer neue Musikwuensche: unten rechts, bleibt stehen, bis
   // man reagiert (annehmen, ansehen, ablehnen oder wegklicken). Vorher gab es
   // nur den kleinen Zaehler am Symbol oben — ein Wunsch ging leicht unter.
-  import { get } from 'svelte/store'
-  import { wishes, settingsOpen, wishesOpen, wishesLoaded, send } from '../stores/ws.js'
+  import { wishes, settingsOpen, wishesOpen, wishesOn, wishesLoaded, send } from '../stores/ws.js'
 
   let seen = null                 // bekannte Wuensche: ID -> Anzahl (beim ersten Laden alle)
   let shown = $state([])          // IDs mit offener Leiste, älteste zuerst
@@ -19,10 +18,11 @@
     // Neu — oder noch einmal gewuenscht (Zaehler gestiegen)
     const fresh = list.filter(w => !seen.has(w.id) || (w.count ?? 1) > seen.get(w.id)).map(w => w.id)
     seen = counts
+    if (!$wishesOn) { if (shown.length) shown = []; return }
     // Erledigte Wuensche (angenommen/abgelehnt) verschwinden aus der Leiste
     const keep = shown.filter(id => ids.has(id))
     // Wunschliste offen: der neue Wunsch steht schon sichtbar da
-    if (get(wishesOpen)) { if (shown.length) shown = []; return }
+    if ($wishesOpen) { if (shown.length) shown = []; return }
     if (fresh.length || keep.length !== shown.length) shown = [...keep, ...fresh.filter(id => !keep.includes(id))]
   })
 
